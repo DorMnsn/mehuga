@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>מחוגה</title>
+<meta name="claude:search" content="מחוגה היא אפליקציית סקיצות גאומטריות בעברית לתלמידי בית ספר, ברוח מצב הסקיצה של תוכנות CAD הנדסיות. משרטטים קטעים, מצולעים ומעגלים ביד חופשית, מוסיפים אילוצים כמו אופקי, מקביל, שווה ומשיק ומידות עד שהצורה מוגדרת במלואה, וגוררים נקודות כחולות כדי לגלות מה נשאר קבוע. משטח שרטוט לבן עם רשת, סרגל כלים, חלונית פרטים ושמונה אתגרים מודרכים כמו משפט תאלס והמעגל החסום. Geometry sketch app with a constraint solver, a CAD-style sketcher for students.">
+<meta name="description" content="מחוגה: שרטוט גאומטרי לתלמידים עם אילוצים ומידות. משרטטים צורות, מוסיפים אילוצים ומידות עד שהצורה מוגדרת במלואה, ופותרים שמונה אתגרים מודרכים.">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1217" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="he_IL">
+<meta property="og:site_name" content="מחוגה">
+<meta property="og:title" content="מחוגה · שרטוט גאומטרי לתלמידים">
+<meta property="og:description" content="משרטטים צורות, מוסיפים אילוצים ומידות עד שהצורה מוגדרת במלואה, ופותרים אתגרים מודרכים: אינטואיציה בגאומטריה.">
+<meta property="og:url" content="https://dormnsn.github.io/mehuga/">
+<meta property="og:image" content="https://dormnsn.github.io/mehuga/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="הלוגו והשם מחוגה לצד משולש עם מעגל חסום ומידה של 80">
+<meta name="twitter:card" content="summary_large_image">
+<script>(function(){try{var r=document.documentElement,t=r.getAttribute('data-theme');if(t==='dark'||(t!=='light'&&window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches))r.classList.add('dark')}catch(e){}})()</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Frank+Ruhl+Libre:wght@500;700&family=IBM+Plex+Sans+Hebrew:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div id="app">
+  <claude-header id="hdr">
+    <div class="bar">
+      <div class="brand"><span id="logoSlot"></span><span class="name">מחוגה</span></div>
+      <button id="bFile" class="hbtn" aria-haspopup="menu" aria-expanded="false"><span data-ic="file"></span><span class="lbl">קובץ</span></button>
+      <button id="bUndo" class="hbtn ico" aria-label="ביטול" title="ביטול (Ctrl+Z)"><span data-ic="undo"></span></button>
+      <button id="bRedo" class="hbtn ico" aria-label="ביצוע חוזר" title="ביצוע חוזר (Ctrl+Y)"><span data-ic="redo"></span></button>
+      <span class="grow"></span>
+      <button id="bChal" class="hbtn accent"><span data-ic="trophy"></span><span class="lbl">אתגרים</span></button>
+      <button id="bHelp" class="hbtn ico" aria-label="עזרה" title="עזרה"><span data-ic="help"></span></button>
+      <button id="bPanel" class="hbtn ico" aria-label="חלונית פרטים" title="חלונית פרטים" aria-pressed="false"><span data-ic="panel"></span></button>
+    </div>
+  </claude-header>
+
+  <main id="main">
+    <nav id="rail" class="rail" aria-label="כלי שרטוט">
+      <button class="tool" data-tool="select" title="בחירה (S)" aria-pressed="true"><span data-ic="select"></span><span class="lbl">בחירה</span></button>
+      <button class="tool" data-tool="point" title="נקודה (P)" aria-pressed="false"><span data-ic="point"></span><span class="lbl">נקודה</span></button>
+      <button class="tool" data-tool="segment" title="קטע (L)" aria-pressed="false"><span data-ic="segment"></span><span class="lbl">קטע</span></button>
+      <button class="tool" data-tool="polygon" title="מצולע (G)" aria-pressed="false"><span data-ic="polygon"></span><span class="lbl">מצולע</span></button>
+      <button class="tool" data-tool="regular" title="מצולע משוכלל (N)" aria-pressed="false"><span data-ic="regular"></span><span class="lbl">משוכלל</span></button>
+      <button class="tool" data-tool="circle" title="מעגל (C)" aria-pressed="false"><span data-ic="circle"></span><span class="lbl">מעגל</span></button>
+      <button class="tool" data-tool="measure" title="מידה (D)" aria-pressed="false"><span data-ic="measure"></span><span class="lbl">מידה</span></button>
+    </nav>
+
+    <section id="stage" class="stage" aria-label="משטח השרטוט">
+      <canvas id="cv" role="application" aria-label="משטח שרטוט: בחרו כלי בסרגל ושרטטו. מצב השרטוט מופיע בפינה."></canvas>
+      <div id="chal" class="chal" hidden></div>
+      <div id="status" class="status" role="status" aria-live="polite"></div>
+      <div id="ctx" class="ctx" role="toolbar" aria-label="אילוצים לבחירה" hidden></div>
+      <div class="bottom">
+        <div id="toasts" class="toasts" aria-live="polite"></div>
+        <div id="hint" class="hint"><span class="txt"></span><span id="sides" class="sides" hidden><button class="sb" data-sides="-1" aria-label="פחות צלעות">−</button><b>6</b><span>צלעות</span><button class="sb" data-sides="1" aria-label="יותר צלעות">+</button></span></div>
+      </div>
+      <div id="viewbar" class="viewbar" role="toolbar" aria-label="תצוגה">
+        <button data-view="zoomIn" aria-label="הגדלה" title="הגדלה"><span data-ic="plus"></span></button>
+        <button data-view="zoomOut" aria-label="הקטנה" title="הקטנה"><span data-ic="minus"></span></button>
+        <button data-view="fit" aria-label="התאמה לחלון" title="התאמה לחלון (F)"><span data-ic="fit"></span></button>
+        <button data-view="menu" aria-label="אפשרויות תצוגה" title="אפשרויות תצוגה" aria-haspopup="menu" aria-expanded="false"><span data-ic="grid"></span></button>
+      </div>
+    </section>
+
+    <aside id="insp" class="insp" aria-label="פרטים">
+      <div class="insp-top"><span>פרטים</span><button id="bInspClose" class="hbtn ico" aria-label="סגירת החלונית"><span data-ic="close"></span></button></div>
+      <div class="insp-scroll">
+        <div id="insp-chal" class="insp-chal" hidden></div>
+        <div id="insp-body" class="insp-body"></div>
+      </div>
+    </aside>
+  </main>
+</div>
+
+<div id="menu" class="menu" role="menu" hidden></div>
+<div id="modal" class="modal" hidden><div id="sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="dlgT"></div></div>
+<input type="file" id="fileIn" accept=".json,application/json" hidden>
+
+<script src="js/geom.js"></script>
+<script src="js/solver.js"></script>
+<script src="js/model.js"></script>
+<script src="js/icons.js"></script>
+<script src="js/render.js"></script>
+<script src="js/tools.js"></script>
+<script src="js/challenges.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/app.js"></script>
+<script>{ MG.App.boot(); }</script>
+</body>
+</html>
