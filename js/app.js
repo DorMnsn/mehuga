@@ -1604,6 +1604,7 @@
   /** a link can lead straight to a page or a challenge: …/#map, …/#pythagoras */
   App.route = function (name) {
     if (!name) return false;
+    if (UI().modalOpen()) UI().closeModal();
     if (MG.Pages.has(name)) MG.Pages.open(name);
     else if (name === 'free') { MG.Pages.close(); this.openFree(); }
     else if (this.findChallenge(name)) {
