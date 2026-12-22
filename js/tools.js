@@ -34,9 +34,11 @@
     const ptMax = touch ? 24 : SNAP, ptPri = touch ? 12 : 20;
     for (const id of T.visiblePointIds(M)) {
       if (opts.skip && opts.skip.has(id)) continue;
-      const q = Rr.toS(M.pt(id));
+      const p = M.pt(id), q = Rr.toS(p);
       const d = Math.hypot(q.x - spt.x, q.y - spt.y);
-      if (d <= ptMax) consider('p:' + id, d, ptPri);
+      // of points lying on top of each other, take one that can still move
+      const stuck = p.fixed || (A.A && A.A.pointDet.get(id));
+      if (d <= ptMax) consider('p:' + id, d + (stuck ? 0.01 : 0), ptPri);
     }
     if (!opts.geomOnly) {
       const pad = touch ? 10 : 3;
@@ -60,7 +62,7 @@
         const a = M.pt(e.p1), b = M.pt(e.p2);
         d = (e.axis ? G.distToLine(w, a, b) : G.distToSeg(w, a, b)) * s;
       } else d = Math.abs(G.dist(w, M.pt(e.c)) - e.r) * s;
-      const max = touch ? (e.axis ? 12 : 20) : e.axis ? 5 : 8;
+      const max = touch ? (e.axis ? 9 : 20) : e.axis ? 5 : 8;
       if (d <= max) consider('e:' + e.id, d, e.axis ? -2 : 0);
     }
     return best ? best.key : null;
@@ -214,19 +216,19 @@
       const A = App(), n = A.sel.size, s = A.selParts();
       if (!n) return 'לחצו על קו כדי לקבוע אורך · אפשר לבחור כמה צורות ביחד · גררו נקודה כחולה כדי לחקור';
       const clear = 'לחיצה על רקע ריק מנקה';
-      if (s.K.length) return (s.K[0].type === 'dim' ? 'הקלידו ערך כדי לקבוע את המידה · ' : 'אפשר למחוק את האילוץ בסרגל שלידו · ') + clear;
+      if (s.K.length) return ({ dim: 'הקלידו ערך כדי לקבוע את המידה · ', coincident: 'מחיקת ההתלכדות מפרידה בין הנקודות · ' }[s.K[0].type] || 'אפשר למחוק את האילוץ בסרגל שלידו · ') + clear;
       if (n > 1) return `נבחרו ${n} צורות · לחצו על צורה כדי להוסיף או להסיר אותה · ` + clear;
       const e = s.C[0] || s.L.find((l) => !l.axis);
       const typed = e && !isTouch() && !A.sizeSettled(e) ? `הקלידו מספר כדי לקבוע ${s.C.length ? 'רדיוס' : 'אורך'} · ` : '';
       return typed + 'לחצו על עוד צורות כדי לבחור כמה ביחד · ' + clear;
     },
     down(ev) {
-      this.st = { at: ev.spt, key: T.pick(ev.spt), moved: false, mode: null, w0: R().toW(ev.spt) };
+      this.st = { at: ev.spt, key: T.pick(ev.spt, { axes: true }), moved: false, mode: null, w0: R().toW(ev.spt) };
     },
     move(ev) {
       const A = App(), st = this.st;
       if (!st) {
-        let key = T.pick(ev.spt);
+        let key = T.pick(ev.spt, { axes: true });
         if (!key) {
           const lp = T.loopAt(R().toW(ev.spt));
           key = lp ? 'loop:' + lp.edges[0] : null;

@@ -562,6 +562,7 @@
     horizontal: 'horizontal', vertical: 'vertical', parallel: 'parallel', perpendicular: 'perpendicular',
     equalLength: 'equal', equalRadius: 'equal', tangentLC: 'tangent', tangentCC: 'tangent',
     midpoint: 'midpoint', pointOnLine: 'onCurve', pointOnCircle: 'onCurve', fix: 'fix',
+    collinear: 'collinear', coincident: 'coincident',
   };
   R.ICON_OF = ICON_OF;
 
@@ -576,6 +577,7 @@
         case 'vertical': push(c.ent ? 'e:' + c.ent : 'pp:' + c.a + ':' + c.b); break;
         case 'parallel':
         case 'perpendicular':
+        case 'collinear':
         case 'equalLength': push('e:' + c.l1); push('e:' + c.l2); break;
         case 'equalRadius': push('e:' + c.e1); push('e:' + c.e2); break;
         case 'tangentLC': push('tl:' + c.l + ':' + c.e); break;
@@ -587,9 +589,42 @@
     return out;
   }
 
+  /**
+   * Coincidences that show their icon now, one per point: always those made on purpose, and
+   * a corner that was simply drawn joined only while it is pointed at or selected.
+   */
+  function jointsShown(A, M) {
+    const at = new Map();
+    const put = (c) => { if (c && !at.has(c.p)) at.set(c.p, c.id); };
+    for (const key of [A.hover, ...A.sel]) {
+      const c = key && key[0] === 'k' ? M.con(key.slice(2)) : null;
+      if (c && c.p && c.type !== 'dim') put(c.type === 'coincident' ? c : M.joint(c.p));
+    }
+    if (A.toolId === 'select' && !A.dragging) {
+      A.selJoints().forEach(put);
+      if (A.hover && A.hover[0] === 'p') put(M.joint(A.hover.slice(2)));
+    }
+    for (const p of M.points.values()) if (p.joined) put(M.joint(p.id));
+    return at;
+  }
+
+  /** the corner next to a point that is clearest of the lines leaving it; up and to the right when it makes no difference */
+  function clearCorner(M, id) {
+    const q = S(M.pt(id));
+    const rays = M.endsAt(id).filter((x) => x.e.type === 'line').map((x) => G.angle(G.sub(S(M.pt(x.e[x.k === 'p1' ? 'p2' : 'p1'])), q)));
+    let best = null;
+    [[1, -1], [-1, -1], [1, 1], [-1, 1]].forEach(([x, y], i) => {
+      const a = Math.atan2(y, x);
+      const room = Math.min(0.7, ...rays.map((r) => Math.abs(G.wrapPi(r - a)))) - i * 0.05;
+      if (!best || room > best.room) best = { room, x: q.x + x * 14, y: q.y + y * 14 };
+    });
+    return best;
+  }
+
   function hostFrame(M, host) {
     const V = App().view;
     const [kind, a, b] = host.split(':');
+    if (kind === 'j') return { base: clearCorner(M, a), step: { x: 19, y: 0 } };
     if (kind === 'p') {
       const q = S(M.pt(a));
       return { base: { x: q.x + 14, y: q.y - 14 }, step: { x: 19, y: 0 } };
@@ -663,6 +698,11 @@
       if (!groups.has(b.host)) groups.set(b.host, []);
       groups.get(b.host).push(b);
     }
+    for (const [pid, cid] of jointsShown(A, M)) {
+      const b = { cid, icon: 'coincident' }, row = groups.get('p:' + pid);
+      if (row) row.push(b);
+      else groups.set('j:' + pid, [b]);
+    }
     for (const [host, list] of groups) {
       const fr = hostFrame(M, host);
       if (!fr) continue;
@@ -672,7 +712,7 @@
         const y = fr.base.y + fr.step.y * (host[0] === 'e' ? k : i);
         const key = 'k:' + b.cid;
         drawBadge(x, y, b.icon, A.sel.has(key) ? 'sel' : A.hover === key ? 'hover' : null);
-        R.hits.badges.push({ cid: b.cid, x, y });
+        R.hits.badges.push({ cid: b.cid, x, y, host });
       });
     }
   }

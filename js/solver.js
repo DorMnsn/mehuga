@@ -161,6 +161,14 @@
         out.push((row) => wrapPi(eqAngle(row, a1, b1, a2, b2, 1, 1) - t));
         break;
       }
+      case 'collinear': {
+        // both ends of l2 on the line of l1; an end they share is there already
+        const l1 = E(c.l1), l2 = E(c.l2), a = P(l1.p1), b = P(l1.p2);
+        for (const q of [P(l2.p1), P(l2.p2)]) {
+          if (q !== a && q !== b) out.push((row) => eqSD(row, PT(q), a, b, 1));
+        }
+        break;
+      }
       case 'equalLength': {
         const l1 = E(c.l1), l2 = E(c.l2);
         const a1 = P(l1.p1), b1 = P(l1.p2), a2 = P(l2.p1), b2 = P(l2.p2);
@@ -345,6 +353,24 @@
   /* ---------- solve ---------- */
 
   /**
+   * A radius that comes out negative means the circle shrank to nothing and grew again
+   * on the other side of what it touches. Same circle, so its radius turns positive and
+   * its tangencies take the side it is on now.
+   */
+  function crossOver(M, vars) {
+    const turned = new Set();
+    for (const v of vars) if (v.k === 'r' && v.o.r < 0) { v.o.r = -v.o.r; turned.add(v.o.id); }
+    if (!turned.size) return;
+    for (const c of M.constraints.values()) {
+      if (c.type === 'tangentLC' ? turned.has(c.e) : c.type === 'tangentCC' && (turned.has(c.e1) || turned.has(c.e2))) {
+        const now = M.relSpec(c.type, M.entities.get(c.l || c.e1), M.entities.get(c.e || c.e2));
+        c.s = now.s;
+        if (now.mode) c.mode = now.mode;
+      }
+    }
+  }
+
+  /**
    * opts.drag:   Set of point ids that should keep their (new) position
    * opts.dragR:  Set of circle ids whose radius should be kept
    * opts.weight: how strongly (default 1000)
@@ -423,7 +449,7 @@
       err = maxAbs(F);
     }
 
-    for (const v of vars) if (v.k === 'r' && v.o.r < 0) v.o.r = -v.o.r;
+    crossOver(M, vars);
     return { ok: isFinite(err) && err <= OK_TOL, err, iters: it };
   }
 
@@ -544,5 +570,5 @@
     return out;
   }
 
-  MG.Solver = { solve, analyze, dependents, eqCount, motionOf, TOL, OK_TOL };
+  MG.Solver = { solve, analyze, dependents, eqCount, motionOf, fixedSets, TOL, OK_TOL };
 })();

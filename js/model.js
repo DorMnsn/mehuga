@@ -15,6 +15,13 @@
     return r;
   };
 
+  /** how many free points sit on a point: 1 is stored as true, merged ones as their number */
+  const freeCount = (p) => (p.standalone === true ? 1 : Math.max(0, p.standalone | 0));
+  const setFree = (p, n) => {
+    if (n > 0) p.standalone = n === 1 ? true : n;
+    else delete p.standalone;
+  };
+
   class Sketch {
     constructor(data) {
       this.clear();
@@ -37,7 +44,11 @@
     nid(prefix) { return prefix + this.seq++; }
     pt(id) { return this.points.get(id); }
     ent(id) { return this.entities.get(id); }
-    con(id) { return this.constraints.get(id); }
+    /** a constraint by id; 'j:…' ids are coincidences, which are read off the sketch (see joint) */
+    con(id) {
+      if (typeof id === 'string' && id.startsWith('j:')) return this.joint(...id.slice(2).split(':'));
+      return this.constraints.get(id);
+    }
 
     addPoint(x, y, extra) {
       const p = Object.assign({ id: this.nid('p'), x, y }, extra || {});
@@ -70,6 +81,11 @@
     /** ids of points and entities a constraint touches (entity points included) */
     involved(c) {
       const s = new Set();
+      if (c.type === 'coincident') {
+        s.add(c.p);
+        for (const x of this.endsAt(c.p)) if (!c.ent || c.ent === x.e.id) s.add(x.e.id);
+        return s;
+      }
       for (const k of POINT_KEYS) if (c[k]) s.add(c[k]);
       for (const k of ENT_KEYS) {
         if (!c[k]) continue;
@@ -100,8 +116,72 @@
       return true;
     }
 
+    /* ---------- coincidence ---------- */
+
+    /** ends and centres of shapes that sit on a point: [{e, k}], oldest shape first */
+    endsAt(pid) {
+      const out = [];
+      for (const e of this.entities.values()) {
+        if (e.axis) continue;
+        for (const k of e.type === 'line' ? ['p1', 'p2'] : ['c']) if (e[k] === pid) out.push({ e, k });
+      }
+      return out;
+    }
+
+    /**
+     * Shapes that meet share one point, so their coincidence is not stored: it is read off
+     * the sketch, and otherwise behaves like any relation (id, name, icon, delete).
+     * joint(point): everything that meets there. joint(point, shape): the end of that one shape.
+     * → {id, type:'coincident', p, ent?}, or null when nothing meets there.
+     */
+    joint(pid, eid) {
+      const p = this.pt(pid);
+      if (!p || p.hidden) return null;
+      const ends = this.endsAt(pid);
+      if (ends.length + freeCount(p) + (p.origin ? 1 : 0) < 2) return null;
+      if (!eid) return { id: 'j:' + pid, type: 'coincident', p: pid };
+      return ends.some((x) => x.e.id === eid) ? { id: 'j:' + pid + ':' + eid, type: 'coincident', p: pid, ent: eid } : null;
+    }
+
+    /** give one end of a shape another point; the relations and lengths of that shape go with it */
+    moveEnd({ e, k }, to) {
+      const from = e[k], far = e.type === 'line' ? e[k === 'p1' ? 'p2' : 'p1'] : null;
+      const twin = [...this.entities.values()].some((x) => x !== e && x.type === 'line' && ((x.p1 === from && x.p2 === far) || (x.p2 === from && x.p1 === far)));
+      e[k] = to;
+      for (const c of this.constraints.values()) {
+        const along = !!far && !twin && ((c.a === from && c.b === far) || (c.b === from && c.a === far));
+        if (c.ent ? c.ent !== e.id : !along) continue;
+        for (const q of ['a', 'b']) if (c[q] === from) c[q] = to;
+      }
+    }
+
+    /** undo a coincidence: everything stays where it is, on points of its own */
+    separate(c) {
+      const p = this.pt(c.p), ends = this.endsAt(c.p), free = freeCount(p);
+      const fresh = (extra) => this.addPoint(p.x, p.y, extra).id;
+      if (c.ent) {
+        for (const x of ends) if (x.e.id === c.ent) this.moveEnd(x, fresh());
+      } else if (p.origin) {
+        // off the origin, in one piece
+        const q = this.pt(fresh());
+        setFree(q, free);
+        setFree(p, 0);
+        for (const x of ends) this.moveEnd(x, q.id);
+      } else {
+        // the oldest keeps the point, with whatever else was said about it
+        for (let i = 1; i < free; i++) fresh({ standalone: true });
+        setFree(p, Math.min(free, 1));
+        for (const x of free ? ends : ends.slice(1)) this.moveEnd(x, fresh());
+      }
+      if (!this.joint(p.id)) delete p.joined;
+    }
+
     /* ---------- removal ---------- */
-    removeConstraint(id) { this.constraints.delete(id); }
+    removeConstraint(id) {
+      const c = this.con(id);
+      if (c && c.type === 'coincident') this.separate(c);
+      else this.constraints.delete(id);
+    }
     removeEntity(id) {
       const e = this.ent(id);
       if (!e || e.axis) return;
@@ -110,7 +190,8 @@
     }
     removePoint(id) {
       const p = this.pt(id);
-      if (!p || p.fixed) return;
+      if (!p) return;
+      if (p.fixed) { setFree(p, 0); return; } // the origin stays; free points on it go
       for (const e of [...this.entities.values()]) if (!e.axis && this.entityPoints(e).includes(id)) this.entities.delete(e.id);
       this.points.delete(id);
       this.gc();
@@ -128,6 +209,8 @@
 
     /* ---------- serialisation ---------- */
     toJSON() {
+      const o = this.pt('O'), origin = {};
+      for (const k of ['standalone', 'joined']) if (o[k]) origin[k] = o[k];
       return {
         app: 'mehuga',
         v: 1,
@@ -135,6 +218,7 @@
         points: [...this.points.values()].filter((p) => !SPECIAL.has(p.id)).map(strip),
         entities: this.userEntities().map(strip),
         constraints: [...this.constraints.values()].map(strip),
+        ...(Object.keys(origin).length ? { origin } : {}),
       };
     }
     load(data) {
@@ -144,7 +228,14 @@
       const okId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(id);
       for (const p of data.points || []) {
         if (!p || !okId(p.id) || SPECIAL.has(p.id)) continue;
-        this.points.set(p.id, Object.assign({}, p, { x: num(p.x), y: num(p.y) }));
+        const q = Object.assign({}, p, { x: num(p.x), y: num(p.y) });
+        setFree(q, Math.min(99, freeCount(q)));
+        this.points.set(q.id, q);
+      }
+      if (data.origin && typeof data.origin === 'object') {
+        const o = this.pt('O');
+        setFree(o, Math.min(99, freeCount(data.origin)));
+        if (data.origin.joined) o.joined = true;
       }
       for (const e of data.entities || []) {
         if (!e || !okId(e.id) || e.axis) continue;
@@ -177,9 +268,15 @@
       const m = new Map();
       for (const p of this.points.values()) m.set(p.id, [p.x, p.y]);
       for (const e of this.entities.values()) if (e.type === 'circle') m.set(e.id, [e.r]);
+      // which side a circle touches from can change while solving (see crossOver)
+      m.sides = [...this.constraints.values()].filter((c) => 's' in c || c.mode).map((c) => [c.id, c.s, c.mode]);
       return m;
     }
     restore(m) {
+      for (const [id, s, mode] of m.sides || []) {
+        const c = this.constraints.get(id);
+        if (c) { c.s = s; if (mode) c.mode = mode; }
+      }
       for (const [id, v] of m) {
         const p = this.points.get(id);
         if (p) { p.x = v[0]; p.y = v[1]; continue; }
@@ -305,6 +402,7 @@
           const target = type === 'parallel' ? (Math.abs(th) < Math.PI / 2 ? 0 : Math.PI) : th >= 0 ? Math.PI / 2 : -Math.PI / 2;
           return { type, l1: a.id, l2: b.id, target };
         }
+        case 'collinear': return b.axis ? { type, l1: b.id, l2: a.id } : { type, l1: a.id, l2: b.id };
         case 'tangentLC': {
           const sd = G.signedDist(P(b.c), P(a.p1), P(a.p2));
           return { type, l: a.id, e: b.id, s: sd >= 0 ? 1 : -1 };
@@ -348,8 +446,7 @@
       const snap = this.snapshot();
       const c = this.addConstraint(spec);
       const undo = () => { this.constraints.delete(c.id); this.restore(snap); };
-      const r = S.solve(this, { maxIter: 80 });
-      if (!r.ok || this.collapsed()) { undo(); return { status: 'conflict' }; }
+      if (!this.settle(c, snap)) { undo(); return { status: 'conflict' }; }
       const k = S.eqCount(this, c);
       if (!k) return { status: 'ok', c };
       const others = [...this.constraints.keys()].filter((id) => id !== c.id);
@@ -361,6 +458,95 @@
       const victims = [...S.dependents(this, [c.id].concat(others)).keys()].filter((id) => id !== c.id && this.touches(this.con(id), ids));
       if (!victims.length) { undo(); return { status: 'redundant' }; }
       return { status: 'replaced', c, removed: victims.map((id) => this.retire(id)) };
+    }
+
+    /**
+     * Solve with a new relation. Left to itself the solver would squash two lines onto
+     * each other, so for collinear ones it starts from one laid on the other, and the
+     * start that changes the sizes in the drawing least wins. When it makes no difference
+     * the lighter shape moves, and between equals the second line.
+     */
+    settle(c, snap) {
+      const solve = () => MG.Solver.solve(this, { maxIter: 80 }).ok && !this.collapsed();
+      if (c.type !== 'collinear') return solve();
+      const l1 = this.ent(c.l1), l2 = this.ent(c.l2);
+      const pairs = [[l2, l1], [l1, l2]], starts = [];
+      if (this.tiedTo(l1, c).size < this.tiedTo(l2, c).size) pairs.reverse();
+      for (const whole of [true, false]) for (const [l, ref] of pairs) starts.push(() => this.layOn(l, ref, whole, c));
+      starts.push(() => true);
+      let best = null, least = Infinity;
+      for (const start of starts) {
+        this.restore(snap);
+        if (!start() || !solve()) continue;
+        const d = this.distortion(snap);
+        if (d < least * 0.9 - 1e-9) { least = d; best = this.snapshot(); }
+      }
+      this.restore(best || snap);
+      return !!best;
+    }
+
+    /**
+     * Turn and slide a line onto the line of ref, keeping its length. whole: together with
+     * everything tied to it. False when something fixed, or ref itself, is in the way.
+     */
+    layOn(l, ref, whole, skip) {
+      const P = (id) => this.pt(id);
+      const pins = MG.Solver.fixedSets(this).pts;
+      const pinned = (id) => P(id).fixed || pins.has(id);
+      const move = whole ? this.tiedTo(l, skip) : new Set([l.p1, l.p2]);
+      const a = P(l.p1), b = P(l.p2), u = G.norm(this.dir(ref));
+      const V = [l.p1, l.p2].find((id) => id === ref.p1 || id === ref.p2);
+      let turn, from, to;
+      if (V) {
+        // hinged on the shared end: straighten the bend, or fold it shut when it is nearly closed
+        if (whole) return false;
+        move.delete(V);
+        from = to = { x: P(V).x, y: P(V).y };
+        const arm = G.sub(P(l.p1 === V ? l.p2 : l.p1), from), other = G.sub(P(ref.p1 === V ? ref.p2 : ref.p1), from);
+        const gap = Math.abs(G.wrapPi(G.angle(arm) - G.angle(other)));
+        const shut = gap < (ref.axis ? 90 : 45) * G.DEG;
+        turn = G.wrapPi(G.angle(other) + (shut ? 0 : Math.PI) - G.angle(arm));
+      } else {
+        if (move.has(ref.p1) || move.has(ref.p2)) return false;
+        turn = G.wrapPi(G.angle(u) - G.angle(G.sub(b, a)));
+        if (Math.abs(turn) > Math.PI / 2) turn = G.wrapPi(turn + Math.PI);
+        from = G.mid(a, b);
+        const f = G.project(from, P(ref.p1), P(ref.p2));
+        to = { x: f.x, y: f.y };
+      }
+      if ([...move].some(pinned)) return false;
+      for (const id of move) {
+        const p = P(id), q = G.add(to, G.rot(G.sub(p, from), turn));
+        p.x = q.x;
+        p.y = q.y;
+      }
+      return true;
+    }
+
+    /** the points tied to a line, through shapes that meet and through relations and locked sizes (all but `skip`) */
+    tiedTo(l, skip) {
+      const pts = new Set(), ents = new Set(), stack = [l.id];
+      while (stack.length) {
+        const id = stack.pop(), e = this.ent(id);
+        if ((e ? ents : pts).has(id) || (e && e.axis)) continue;
+        (e ? ents : pts).add(id);
+        if (e) stack.push(...this.entityPoints(e));
+        else for (const x of this.endsAt(id)) stack.push(x.e.id);
+        for (const c of this.constraintsOf(id)) {
+          if (c !== skip && c.type !== 'fix' && (c.type !== 'dim' || c.driving)) stack.push(...this.involved(c));
+        }
+      }
+      return pts;
+    }
+
+    /** how far the lengths and radii are from those in an earlier snapshot */
+    distortion(snap) {
+      let sum = 0;
+      for (const e of this.userEntities()) {
+        const [ax, ay] = snap.get(e.type === 'circle' ? e.id : e.p1), [bx, by] = e.type === 'circle' ? [] : snap.get(e.p2);
+        sum += e.type === 'circle' ? (e.r - ax) ** 2 : (this.len(e) - Math.hypot(bx - ax, by - ay)) ** 2;
+      }
+      return sum;
     }
 
     canMerge(a, b) {
@@ -377,16 +563,20 @@
     tryMerge(a, b, posFrom) {
       if (!this.canMerge(a, b)) return { status: a === b ? 'redundant' : 'invalid' };
       const before = this.toJSON();
+      // the older point keeps its id, so joining again after a separation gives back the same point
+      const age = (id) => parseInt(id.replace(/^\D+/, ''), 10) || 0;
       let keep = a, drop = b;
       if (this.pt(b).fixed) { keep = b; drop = a; posFrom = 'keep'; }
       else if (this.pt(a).fixed) posFrom = 'keep';
+      else if (age(b) < age(a)) { keep = b; drop = a; }
       const K = this.pt(keep), D = this.pt(drop);
       if (posFrom === 'mid') { K.x = (K.x + D.x) / 2; K.y = (K.y + D.y) / 2; }
       else if ((posFrom === 'b' && keep === a) || (posFrom === 'a' && keep === b)) { K.x = D.x; K.y = D.y; }
       for (const e of this.entities.values()) for (const k of ['p1', 'p2', 'c']) if (e[k] === drop) e[k] = keep;
       for (const c of this.constraints.values()) for (const k of POINT_KEYS) if (c[k] === drop) c[k] = keep;
       if (D.trace) K.trace = true;
-      if (D.standalone && !K.fixed) K.standalone = true;
+      setFree(K, freeCount(K) + freeCount(D));
+      K.joined = true; // made on purpose, so its icon always shows
       this.points.delete(drop);
       for (const c of [...this.constraints.values()]) if (this.degenerate(c)) this.constraints.delete(c.id);
       const r = MG.Solver.solve(this, { maxIter: 80 });
@@ -410,6 +600,11 @@
         case 'parallel':
         case 'perpendicular':
         case 'equalLength': return c.l1 === c.l2;
+        case 'collinear': {
+          const l1 = this.ent(c.l1), l2 = this.ent(c.l2);
+          return !!l1 && !!l2 && [l2.p1, l2.p2].every((p) => p === l1.p1 || p === l1.p2);
+        }
+        case 'fix': return !!c.p && !!this.pt(c.p) && !!this.pt(c.p).fixed;
         case 'equalRadius':
         case 'tangentCC': return c.e1 === c.e2;
         case 'dim': return c.kind === 'dist' && c.a === c.b;

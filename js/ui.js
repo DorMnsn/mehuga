@@ -32,17 +32,20 @@
     pointOnLine: 'הנקודה נשארת על הישר.',
     pointOnCircle: 'הנקודה נשארת על המעגל.',
     fix: 'הצורה נעולה במקומה.',
+    collinear: 'שני הקטעים מונחים על אותו ישר.',
+    coincident: 'הנקודות נעשו נקודה אחת וזזות ביחד. מחיקה מפרידה ביניהן, וכל אחת תוכל לזוז לבד.',
   };
 
   const HELP_RELS = [
     ['horizontal', 'אופקי · אנכי', 'קטע מקביל לציר x או לציר y'],
     ['parallel', 'מקבילים', 'שני ישרים באותו כיוון'],
     ['perpendicular', 'מאונכים', 'שני ישרים בזווית ישרה'],
+    ['collinear', 'מתלכדים', 'שני קטעים שמונחים על אותו ישר'],
     ['equal', 'שווים', 'קטעים באותו אורך, או מעגלים באותו רדיוס'],
     ['tangent', 'משיק', 'ישר שנוגע במעגל, או מעגלים שנוגעים זה בזה'],
     ['midpoint', 'אמצע', 'נקודה באמצע קטע'],
     ['onCurve', 'על הקו · על המעגל', 'נקודה שנשארת על צורה'],
-    ['coincident', 'התלכדות', 'שתי נקודות הופכות לאחת'],
+    ['coincident', 'התלכדות', 'שתי נקודות נעשות אחת. כדי להפריד אותן, לוחצים על הנקודה ומוחקים את ההתלכדות'],
     ['fix', 'קיבוע', 'נועל צורה במקומה'],
   ];
 
@@ -188,12 +191,24 @@
       for (const k of MG.ENT_KEYS) if (c[k] && ids.has(c[k])) hit = true;
       if (hit) out.push(c);
     }
-    return out;
+    return out.concat(App().selJoints());
+  }
+
+  /** "coincidence with the origin", or at which end of a segment */
+  function jointName(c) {
+    const M = App().M, e = c.ent && M.ent(c.ent);
+    if (!e) return c.p === 'O' ? 'התלכדות עם ראשית הצירים' : 'התלכדות';
+    if (e.type === 'circle') return 'התלכדות במרכז';
+    const d = G.sub(M.pt(c.p), M.pt(e.p1 === c.p ? e.p2 : e.p1));
+    const side = Math.abs(d.x) >= Math.abs(d.y) ? (d.x > 0 ? 'הימני' : 'השמאלי') : d.y > 0 ? 'העליון' : 'התחתון';
+    return 'התלכדות בקצה ' + side;
   }
 
   function conName(c) {
     const A = App();
     if (c.type === 'dim') return (c.driving ? '' : 'מדידה: ') + A.dimName(c) + ' ' + MG.Render.dimText(A.M, c).replace(/[()]/g, '');
+    if (c.type === 'coincident') return jointName(c);
+    if (c.type === 'pointOnLine' && (A.M.ent(c.l) || {}).axis) return 'על הציר';
     return A.NAMES[c.type] || 'אילוץ';
   }
   function conIcon(c) {
@@ -219,7 +234,7 @@
       if (k[0] === 'k') return true;
       if (k[0] === 'e') { const e = M.ent(id); return e && !e.axis; }
       const p = M.pt(id);
-      return p && !p.fixed;
+      return p && (!p.fixed || p.standalone);
     });
     if (deletable) out.push({ id: 'delete', label: 'מחיקה', icon: 'trash', danger: true, tip: 'מחיקה (Delete)' });
     return out;
@@ -241,7 +256,8 @@
     const segs = M.userEntities().filter((e) => e.type === 'line').length;
     const circ = M.userEntities().filter((e) => e.type === 'circle').length;
     const cons = [...M.constraints.values()];
-    const rels = cons.filter((c) => c.type !== 'dim').length;
+    const joined = [...M.points.values()].filter((p) => p.joined).length; // points made coincident on purpose
+    const rels = cons.filter((c) => c.type !== 'dim').length + joined;
     const dims = cons.filter((c) => c.type === 'dim').length;
     let title, text;
     if (M.isEmpty()) { title = 'דף ריק'; text = 'בחרו כלי בסרגל ושרטטו ביד חופשית. את הדיוק מוסיפים אחר כך, עם אילוצים ומידות.'; }
@@ -321,9 +337,10 @@
   }
 
   function relInspHTML(c) {
-    const A = App();
-    return head('אילוץ', `${I.svg(conIcon(c))}<span>${A.NAMES[c.type] || 'אילוץ'}</span>`, REL_DESC[c.type] || '') +
-      `<div class="acts">${actButtons([{ id: 'delete', label: 'מחיקת האילוץ', icon: 'trash', danger: true }], 'act')}</div>`;
+    const joint = c.type === 'coincident';
+    const text = joint && c.p === 'O' && !c.ent ? 'הנקודה קשורה לראשית הצירים. מחיקה משחררת אותה, והצורה תוכל לזוז.' : REL_DESC[c.type] || '';
+    return head('אילוץ', `${I.svg(conIcon(c))}<span>${conName(c)}</span>`, text) +
+      `<div class="acts">${actButtons([{ id: 'delete', label: joint ? 'מחיקת ההתלכדות' : 'מחיקת האילוץ', icon: 'trash', danger: true }], 'act')}</div>`;
   }
 
   function toolHTML() {
@@ -396,13 +413,16 @@
       const c = s.K[0];
       if (c.type === 'dim') return dimCtxHTML(c);
       if (A.toolId !== 'select') return '';
-      return `<span class="cb-name">${I.svg(conIcon(c))}<span>${A.NAMES[c.type] || 'אילוץ'}</span></span><span class="cb-sep"></span>` +
-        `<button class="cb ico danger" data-act="delete" title="מחיקת האילוץ" aria-label="מחיקת האילוץ">${I.svg('trash')}</button>`;
+      const del = c.type === 'coincident' ? 'מחיקת ההתלכדות' : 'מחיקת האילוץ';
+      return `<span class="cb-name">${I.svg(conIcon(c))}<span>${conName(c)}</span></span><span class="cb-sep"></span>` +
+        `<button class="cb ico danger" data-act="delete" title="${del}" aria-label="${del}">${I.svg('trash')}</button>`;
     }
     if (A.toolId !== 'select' || s.K.length) return '';
     const opts = A.relationOptions(), acts = actions(s);
+    const joint = A.sel.size === 1 && s.P.length ? A.M.joint(s.P[0]) : null;
     let h = sizeHTML(s);
-    h += opts.length
+    if (joint) h += `<button class="cb" data-del="${esc(joint.id)}" title="${joint.p === 'O' ? 'שחרור הצורה מראשית הצירים' : 'הפרדת הנקודות, כך שכל אחת תוכל לזוז לבד'}">${I.svg('unlink')}<span>מחיקת ההתלכדות</span></button>`;
+    else h += opts.length
       ? opts.map((o) => `<button class="cb" data-rel="${o.id}" title="${o.label}${o.key ? ' (' + o.key + ')' : ''}">${I.svg(o.icon)}<span>${o.label}</span></button>`).join('')
       : `<span class="cb-note">${noRelation()}</span>`;
     if (acts.length) {
@@ -459,6 +479,11 @@
           if (b) { grow({ x: b.x - 9, y: b.y - 9 }); grow({ x: b.x + 9, y: b.y + 9 }); }
         }
       }
+    }
+    // keep the icons of the selected shapes in the clear
+    const joints = new Set(A.selJoints().map((c) => c.id));
+    for (const q of R.hits.badges) {
+      if (A.sel.has(q.host) || joints.has(q.cid)) { grow({ x: q.x - 9, y: q.y - 9 }); grow({ x: q.x + 9, y: q.y + 9 }); }
     }
     return isFinite(x0) ? { x0, y0, x1, y1 } : null;
   }

@@ -21,6 +21,7 @@
     horizontal: 'אופקי', vertical: 'אנכי', parallel: 'מקבילים', perpendicular: 'מאונכים',
     equalLength: 'אורכים שווים', equalRadius: 'רדיוסים שווים', tangentLC: 'משיק', tangentCC: 'משיקים',
     midpoint: 'אמצע הקטע', pointOnLine: 'על הקו', pointOnCircle: 'על המעגל', fix: 'מקובע',
+    collinear: 'מתלכדים', coincident: 'התלכדות',
   };
   const DIM_NAMES = { dist: 'אורך', radius: 'רדיוס', diameter: 'קוטר', angle: 'זווית', pointLine: 'מרחק מישר', lineLine: 'מרחק בין ישרים' };
 
@@ -375,6 +376,28 @@
     return { P, L, C, K };
   };
 
+  /**
+   * The coincidences a selection is about: at selected points, at the ends of one selected
+   * shape, or where two selected shapes meet.
+   */
+  App.selJoints = function () {
+    const M = this.M, keys = [...this.sel], out = [];
+    if (keys.some((k) => k[0] === 'k')) return out;
+    const add = (c) => { if (c && !out.some((x) => x.id === c.id)) out.push(c); };
+    const pts = keys.filter((k) => k[0] === 'p').map((k) => k.slice(2));
+    const ents = keys.filter((k) => k[0] === 'e').map((k) => M.ent(k.slice(2))).filter((e) => e && !e.axis);
+    for (const p of pts) add(M.joint(p));
+    if (!ents.length || ents.length > 2) return out;
+    const last = ents[ents.length - 1];
+    for (const p of M.entityPoints(last)) {
+      if (pts.includes(p) || !ents.every((e) => M.entityPoints(e).includes(p))) continue;
+      const n = M.endsAt(p).length, origin = p === 'O';
+      if (origin || (ents.length === 2 && n === 2)) add(M.joint(p));
+      if (origin ? n > 1 : ents.length === 1 || n > 2) add(M.joint(p, last.id));
+    }
+    return out;
+  };
+
   /* ---------- relations ---------- */
 
   /** relations that make sense for the current selection */
@@ -408,8 +431,10 @@
         add('parallel', 'מקבילים', 'parallel', [M.relSpec('parallel', a, b)]);
         add('perpendicular', 'מאונכים', 'perpendicular', [M.relSpec('perpendicular', a, b)]);
       }
+      if (!a.axis || !b.axis) add('collinear', 'מתלכדים', 'collinear', [M.relSpec('collinear', a, b)]);
     } else if (onlyL && nL > 2 && allUser) {
       add('parallel', 'מקבילים', 'parallel', L.slice(1).map((l) => M.relSpec('parallel', L[0], l)));
+      add('collinear', 'מתלכדים', 'collinear', L.slice(1).map((l) => M.relSpec('collinear', L[0], l)));
     }
     if (onlyL && allUser && nL >= 2) add('equal', 'שווים', 'equal', L.slice(1).map((l) => ({ type: 'equalLength', l1: L[0].id, l2: l.id })), { key: 'E' });
     if (onlyC && nC >= 2) add('equal', 'שווים', 'equal', C.slice(1).map((c) => ({ type: 'equalRadius', e1: C[0].id, e2: c.id })), { key: 'E' });
@@ -622,6 +647,7 @@
     // constraint icons sit close to the line; slide the label along it if one is in the way
     const sa = R.toS(a), px = len * s, su = { x: u.x, y: -u.y };
     const icons = (R.hits.badges || [])
+      .filter((q) => !q.cid.startsWith('j:')) // those come and go with the selection
       .map((q) => { const v = { x: q.x - sa.x, y: q.y - sa.y }; return { t: (v.x * su.x + v.y * su.y) / px, d: Math.abs(v.x * su.y - v.y * su.x) }; })
       .filter((q) => q.d < 26 && q.t > -0.1 && q.t < 1.1);
     const gap = (t) => icons.reduce((g, q) => Math.min(g, Math.abs(q.t - t)), 1), need = Math.max(0.14, 34 / px);
@@ -714,14 +740,14 @@
     if (!this.sel.size) return;
     let n = 0;
     const keys = [...this.sel];
-    for (const k of keys) if (k[0] === 'k' && M.con(k.slice(2))) { M.removeConstraint(k.slice(2)); n++; }
+    if (keys.length === 1 && keys[0][0] === 'k') { this.deleteConstraint(keys[0].slice(2)); return; }
     for (const k of keys) {
       const e = k[0] === 'e' ? M.ent(k.slice(2)) : null;
       if (e && !e.axis) { M.entities.delete(e.id); n++; }
     }
     for (const k of keys) {
       const p = k[0] === 'p' ? M.pt(k.slice(2)) : null;
-      if (p && !p.fixed) { M.removePoint(p.id); n++; }
+      if (p && (!p.fixed || p.standalone)) { M.removePoint(p.id); n++; }
     }
     if (!n) { this.toast('את הצירים ואת ראשית הצירים אי אפשר למחוק', 'info'); return; }
     M.gc();
@@ -730,11 +756,19 @@
   };
 
   App.deleteConstraint = function (cid) {
-    if (!this.M.con(cid)) return;
-    this.M.removeConstraint(cid);
+    const M = this.M, c = M.con(cid);
+    if (!c) return;
+    const joint = c.type === 'coincident', dof = this.A.dof, shape = joint && M.endsAt(c.p).length > 0;
+    M.removeConstraint(cid);
     this.sel.delete('k:' + cid);
+    if (joint && !c.ent) this.sel.delete('p:' + c.p);
     if (this.hover === 'k:' + cid) this.hover = null;
     this.commit();
+    if (!joint) return;
+    // nothing moves when points are separated, so say what changed
+    if (this.A.dof <= dof) this.toast('ההתלכדות נמחקה, אבל אילוצים אחרים עדיין מחזיקים את הנקודות יחד', 'info');
+    else if (c.p === 'O' && !c.ent) this.toast((shape ? 'הצורה' : 'הנקודה') + ' שוחררה מראשית הצירים. עכשיו אפשר לגרור אותה', 'ok');
+    else this.toast('הנקודות נפרדו. עכשיו אפשר לגרור אחת מהן הצידה', 'ok');
   };
 
   App.toggleAux = function () {
