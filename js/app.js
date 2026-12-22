@@ -2,9 +2,9 @@
 (function () {
   'use strict';
   const MG = (globalThis.MG = globalThis.MG || {});
-  const G = MG.G, S = MG.Solver, T = MG.Tools, R = MG.Render;
+  const G = MG.G, S = MG.Solver, T = MG.Tools, R = MG.Render, K = MG.Kit;
   const UI = () => MG.UI;
-  const KEY_SAVE = 'mehuga.sketch.v1', KEY_PROGRESS = 'mehuga.progress.v1', KEY_SEEN = 'mehuga.seen.v1';
+  const KEY_SAVE = 'mehuga.sketch.v1', KEY_PROGRESS = 'mehuga.progress.v1', KEY_FREE = 'mehuga.free.v1', KEY_ALBUM = 'mehuga.album.v1', KEY_HAT = 'mehuga.hat.v1';
   const reduceMotion = () => !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
 
   const store = {
@@ -16,19 +16,21 @@
     },
   };
 
-  /** Hebrew names of relations, for toasts and lists */
+  const sound = (name, arg) => MG.Sound.play(name, arg);
+
+  /** Hebrew names of the rules, for messages and lists */
   const NAMES = {
     horizontal: 'אופקי', vertical: 'אנכי', parallel: 'מקבילים', perpendicular: 'מאונכים',
     equalLength: 'אורכים שווים', equalRadius: 'רדיוסים שווים', tangentLC: 'משיק', tangentCC: 'משיקים',
-    midpoint: 'אמצע הקטע', pointOnLine: 'על הקו', pointOnCircle: 'על המעגל', fix: 'מקובע',
+    midpoint: 'אמצע הקטע', pointOnLine: 'על הקו', pointOnCircle: 'על המעגל', fix: 'נעוץ במקום',
     collinear: 'מתלכדים', coincident: 'התלכדות',
   };
   const DIM_NAMES = { dist: 'אורך', radius: 'רדיוס', diameter: 'קוטר', angle: 'זווית', pointLine: 'מרחק מישר', lineLine: 'מרחק בין ישרים' };
 
   const TOOL_KEYS = {
-    KeyS: 'select', Digit1: 'select', KeyP: 'point', Digit2: 'point', KeyL: 'segment', Digit3: 'segment',
-    KeyG: 'polygon', Digit4: 'polygon', KeyN: 'regular', Digit5: 'regular', KeyC: 'circle', Digit6: 'circle',
-    KeyD: 'measure', Digit7: 'measure',
+    KeyS: 'select', Digit1: 'select', KeyL: 'segment', Digit2: 'segment', KeyG: 'polygon', Digit3: 'polygon',
+    KeyC: 'circle', Digit4: 'circle', KeyN: 'regular', Digit5: 'regular', KeyP: 'point', Digit6: 'point',
+    KeyD: 'measure', Digit7: 'measure', KeyB: 'paint', Digit8: 'paint',
   };
 
   const App = {
@@ -37,10 +39,14 @@
     A: null,
     sel: new Set(),
     hover: null,
-    prefs: { grid: true, snap: true, relations: true, motion: true },
+    prefs: { grid: true, snap: true, relations: true, motion: true, sound: true, panel: false },
     anim: null,
+    pops: new Map(),   // shapes and numbers that jump for a moment, by id
     traces: new Map(),
     travel: new Map(),
+    motion: null,      // the sketch is moving by itself (see play)
+    mirror: 0,         // how many parts the kaleidoscope has
+    brush: 0,          // the colour of the paint tool, -1 to clear
     loops: null,
     tool: null,
     toolId: 'select',
@@ -53,7 +59,14 @@
     implied: new Set(),
     wasFull: false,
     challenge: null,
+    machine: null,     // a wonder or a card that is being played with: {kind, id, def, ids, st, drive}
+    stars: null,
+    props: null,
+    free: null,        // the free drawing, kept while something else is open
     progress: {},
+    album: {},
+    hat: null,
+    noticed: new Set(),
     downloads: undefined,
     lastPointerType: '',
     lastClick: null,
@@ -82,7 +95,9 @@
     opts = opts || {};
     const M = this.M;
     M.gc();
+    for (const id of M.colorNew(R.ORDER)) if (!opts.silent) this.pop(id);
     this.analyze();
+    if (this.motion) this.motion.restart();
     const json = JSON.stringify(M.toJSON());
     const cur = this.history[this.hIndex];
     if (!cur || json !== cur.json) {
@@ -106,9 +121,10 @@
       if (!p || !p.trace) this.traces.delete(id);
     }
     const full = this.isFull();
-    if (full && !this.wasFull && !opts.silent) this.toast('השרטוט מוגדר במלואו: שום דבר כבר לא יכול לזוז', 'ok');
+    if (full && !this.wasFull && !opts.silent) { sound('lock'); this.toast('זהו, הכול נעוץ במקום! שום דבר כבר לא יכול לזוז', 'ok'); }
     this.wasFull = full;
     this.checkChallenge();
+    if (!opts.silent) this.discover();
     this.save();
     UI().update();
     this.refreshHint();
@@ -118,7 +134,7 @@
   App.exists = function (key) {
     if (!key) return false;
     const M = this.M;
-    if (key.startsWith('loop:')) return !!M.ent(key.slice(5));
+    if (key.startsWith('loop:') || key.startsWith('disc:')) return !!M.ent(key.slice(5));
     const id = key.slice(2);
     if (key[0] === 'p') return !!M.pt(id);
     if (key[0] === 'e') return !!M.ent(id);
@@ -131,18 +147,24 @@
     if (this.hover && !this.exists(this.hover)) this.hover = null;
   };
 
+  /** a shape or a number jumps for a moment */
+  App.pop = function (id) { if (!reduceMotion()) this.pops.set(id, performance.now()); };
+  App.nextColor = function (disc) { return this.M.nextColor(R.ORDER, disc); };
+
   App.canUndo = function () { return this.hIndex > 0; };
   App.canRedo = function () { return this.hIndex < this.history.length - 1; };
 
   App.undo = function () {
     if (this.dragging) return;
+    this.stopPlay();
     this.resetTool();
-    if (this.canUndo()) this.goto(this.hIndex - 1);
+    if (this.canUndo()) { sound('undo'); this.goto(this.hIndex - 1); }
   };
   App.redo = function () {
     if (this.dragging) return;
+    this.stopPlay();
     this.resetTool();
-    if (this.canRedo()) this.goto(this.hIndex + 1);
+    if (this.canRedo()) { sound('redo'); this.goto(this.hIndex + 1); }
   };
   App.goto = function (i) {
     const from = this.M.snapshot(), seen = this.viewState();
@@ -206,8 +228,8 @@
     if (input.pan || input.space) c = input.pan ? 'grabbing' : 'grab';
     else if (this.toolId === 'select') {
       if (this.dragging) c = 'grabbing';
-      else if (this.hover && !this.hover.startsWith('loop:')) c = 'pointer';
-    } else c = 'crosshair';
+      else if (this.hover) c = /^(loop|disc):/.test(this.hover) ? 'grab' : 'pointer';
+    } else c = this.toolId === 'paint' && this.hover ? 'pointer' : 'crosshair';
     cv.style.cursor = c;
   };
 
@@ -216,7 +238,9 @@
   App.setTool = function (id) {
     if (!T.tools[id]) return;
     const prev = this.toolId;
+    if (prev !== id) UI().hush(); // the hint of the new tool is more useful than what was said before
     if (this.dragging) this.cancelDrag();
+    if (id !== 'select' && id !== 'paint') this.stopPlay();
     if (this.tool && this.tool.reset) this.tool.reset();
     this.toolId = id;
     this.tool = T.tools[id];
@@ -242,7 +266,7 @@
     const t = this.tool;
     if (!t) return;
     if (t.id === 'select' && t.st) {
-      if (t.st.moved && (t.st.mode === 'point' || t.st.mode === 'line' || t.st.mode === 'radius')) {
+      if (t.st.moved && ['point', 'line', 'radius', 'shape'].includes(t.st.mode)) {
         this.snapVis = null;
         this.endDrag();
       }
@@ -278,9 +302,9 @@
     const hasK = [...sel].some((k) => k[0] === 'k');
     if (!key) {
       const at = this.lastClick ? R.toW(this.lastClick) : null;
-      const lp = at ? T.loopAt(at) : null;
-      if (lp) {
-        const keys = lp.edges.map((id) => 'e:' + id);
+      const rg = at ? T.regionAt(at) : null;
+      if (rg) {
+        const keys = rg.lp ? rg.lp.edges.map((id) => 'e:' + id) : ['e:' + rg.e.id];
         const all = keys.every((k) => sel.has(k));
         if (hasK) sel.clear();
         for (const k of keys) { if (all) sel.delete(k); else sel.add(k); }
@@ -439,7 +463,7 @@
     if (onlyL && allUser && nL >= 2) add('equal', 'שווים', 'equal', L.slice(1).map((l) => ({ type: 'equalLength', l1: L[0].id, l2: l.id })), { key: 'E' });
     if (onlyC && nC >= 2) add('equal', 'שווים', 'equal', C.slice(1).map((c) => ({ type: 'equalRadius', e1: C[0].id, e2: c.id })), { key: 'E' });
     if (!nP && nL === 1 && nC === 1) add('tangent', 'משיק', 'tangent', [M.relSpec('tangentLC', L[0], C[0])]);
-    if (onlyC && nC === 2) add('tangent', 'משיקים', 'tangent', [M.relSpec('tangentCC', C[0], C[1])]);
+    if (onlyC && (nC === 2 || nC === 3)) add('tangent', 'משיקים', 'tangent', C.flatMap((a, i) => C.slice(i + 1).map((b) => M.relSpec('tangentCC', a, b))));
     if (nP === 1 && nL === 1 && !nC && !L[0].axis && P[0] !== L[0].p1 && P[0] !== L[0].p2) {
       add('midpoint', 'אמצע', 'midpoint', [{ type: 'midpoint', p: P[0], l: L[0].id }]);
     }
@@ -477,6 +501,7 @@
     }
     const ok = this.report(results, opt.label);
     if (ok) {
+      sound('rule');
       this.tweenFrom(from);
       this.sel.clear();
       this.commit();
@@ -493,17 +518,17 @@
     const ok = n('ok') + n('replaced'), red = n('redundant'), bad = n('conflict') + n('invalid');
     const q = label ? '«' + label + '» ' : '';
     if (!ok) {
-      if (bad) this.toast('אי אפשר: ' + q + 'סותר את האילוצים והמידות שכבר בשרטוט', 'warn');
-      else if (red) this.toast('אין צורך: ' + q + 'כבר נובע מהאילוצים שבשרטוט', 'info');
+      if (bad) this.toast('זה לא מסתדר: ' + q + 'סותר חוקים או מידות שכבר יש בציור', 'warn');
+      else if (red) this.toast('אין צורך: ' + q + 'כבר מתקיים בזכות החוקים האחרים', 'info');
       return false;
     }
-    if (bad) this.toast('חלק מהאילוצים נוספו, וחלק סותרים את מה שכבר בשרטוט', 'warn');
+    if (bad) this.toast('חלק מהחוקים נוספו, וחלק לא מסתדרים עם מה שכבר יש בציור', 'warn');
     const removed = [];
     for (const r of results) for (const x of r.removed || []) if (x) removed.push(x);
-    const gone = removed.filter((x) => x.removed).map((x) => NAMES[x.c.type] || 'אילוץ');
+    const gone = removed.filter((x) => x.removed).map((x) => NAMES[x.c.type] || 'חוק');
     const conv = removed.filter((x) => x.converted);
-    if (gone.length) this.toast('הוסר «' + [...new Set(gone)].join('», «') + '»: הוא נובע עכשיו מהאילוצים האחרים', 'info');
-    if (conv.length) this.toast(conv.length > 1 ? 'כמה מידות הפכו למדידות: הן נקבעות עכשיו מהאילוצים' : 'מידה הפכה למדידה: היא נקבעת עכשיו מהאילוצים', 'info');
+    if (gone.length) this.toast('הורדנו את «' + [...new Set(gone)].join('», «') + '»: החוקים האחרים כבר דואגים לזה', 'info');
+    if (conv.length) this.toast(conv.length > 1 ? 'כמה מספרים השתחררו מהנעילה: החוקים האחרים כבר קובעים אותם' : 'המספר השתחרר מהנעילה: החוקים האחרים כבר קובעים אותו', 'info');
     return true;
   };
 
@@ -530,8 +555,9 @@
         label = 'על המעגל';
       }
     }
-    if (!r) return;
+    if (!r || r.status === 'redundant') return; // it was sliding along something it already belongs to: nothing to tell
     if (this.report([r], label)) {
+      sound('rule');
       this.tweenFrom(from);
       this.commit();
     }
@@ -543,7 +569,9 @@
     const r = this.M.addDim(spec, off, true);
     this.sel = new Set(['k:' + r.c.id]);
     this.commit();
-    if (r.status === 'implied') this.toast('שימו לב: הערך הזה כבר נקבע על ידי האילוצים, לכן הוא מוצג כמדידה', 'info');
+    sound('tap');
+    this.pop(r.c.id);
+    if (r.status === 'implied') this.toast('מעניין! המספר הזה צהוב, כי החוקים של הציור כבר קובעים אותו. הוא לא ישתנה לעולם', 'info');
     UI().focusDim(r.c.id, this.lastPointerType !== 'touch');
   };
 
@@ -558,7 +586,7 @@
     const lim = this.dimLimits(c);
     if (!isFinite(v) || v <= lim.min || v >= lim.max) { this.toast(lim.msg, 'warn'); return false; }
     if (!c.driving && this.implied.has(c.id)) {
-      this.toast('הערך הזה נקבע על ידי האילוצים, לכן אי אפשר לנעול אותו. מחקו אילוץ אחר כדי לשחרר אותו', 'warn');
+      this.toast('את המספר הזה כבר קובעים החוקים של הציור. כדי לשנות אותו, מחקו חוק או מידה אחרת', 'warn');
       return false;
     }
     if (c.driving && Math.abs(c.value - v) < 1e-12) return true;
@@ -566,10 +594,12 @@
     const k = c.driving || c.kind === 'angle' ? 1 : this.adoptScale(M.dimValue(c), v);
     if (M.setDim(c, v).status !== 'ok') {
       if (k !== 1) { M.scale(1 / k); Object.assign(this.view, seen); }
-      this.toast('הצורה לא יכולה לקבל את הערך הזה עם האילוצים הקיימים', 'warn');
+      this.toast('עם החוקים שיש עכשיו, הצורה לא יכולה לקבל את המספר הזה', 'warn');
       this.render();
       return false;
     }
+    sound('lock');
+    this.pop(c.id);
     this.scaleAdopted(k);
     this.refit(frame);
     this.tweenFrom(from, seen);
@@ -584,7 +614,7 @@
    */
   App.adoptScale = function (now, v) {
     const M = this.M, V = this.view, k = v / now;
-    if (this.challenge || !(now > 1e-6) || (k > 0.4 && k < 2.5) || M.hasScale()) return 1;
+    if (this.challenge || this.machine || !(now > 1e-6) || (k > 0.4 && k < 2.5) || M.hasScale()) return 1;
     M.scale(k);
     V.cx *= k;
     V.cy *= k;
@@ -594,7 +624,7 @@
   App.scaleAdopted = function (k) {
     if (k === 1) return;
     this.traces.clear();
-    if (this.M.userEntities().length > 1) this.toast('האורך הראשון קבע את קנה המידה של כל השרטוט', 'info');
+    if (this.M.userEntities().length > 1) this.toast('האורך הראשון קבע את הגודל של כל הציור', 'info');
   };
 
   /** a typed size pushed the drawing off the screen, or shrank it to a speck: fit the view again */
@@ -643,7 +673,8 @@
     const c = pts.length ? { x: pts.reduce((t, p) => t + p.x, 0) / pts.length, y: pts.reduce((t, p) => t + p.y, 0) / pts.length } : m;
     let side = G.dot(n, G.sub(m, c));
     if (Math.abs(side) < 1e-6 * G.dist(a, b)) side = n.y > 0 || (n.y === 0 && n.x > 0) ? -1 : 1; // on its own: below, or to the left
-    const k = (36 / s) * Math.sign(side), len = G.dist(a, b);
+    // a flat number needs less room above a level line than beside an upright one
+    const half = (G.fmt(G.dist(a, b)).length * 8.4 + 17) / 2, k = ((13 + Math.abs(n.x) * half + Math.abs(n.y) * 12.5) / s) * Math.sign(side), len = G.dist(a, b);
     // constraint icons sit close to the line; slide the label along it if one is in the way
     const sa = R.toS(a), px = len * s, su = { x: u.x, y: -u.y };
     const icons = (R.hits.badges || [])
@@ -690,12 +721,14 @@
       M.load(before);
       Object.assign(this.view, seen);
       const what = circle ? 'הרדיוס' : 'האורך';
-      if (!ok && !set.length) this.toast(what + ' כבר נקבע על ידי האילוצים והמידות האחרות. כדי לשנות אותו, שנו אחד מהם', 'info');
-      else if (!ok && ents.length > 1) this.toast(what + ' הזה לא אפשרי לכל הצורות יחד. השרטוט לא השתנה', 'warn');
-      else if (!ok) this.toast('הצורה לא יכולה לקבל את הערך הזה עם האילוצים הקיימים', 'warn');
+      if (!ok && !set.length) this.toast(what + ' כבר נקבע לפי החוקים והמידות האחרות. כדי לשנות אותו, שנו אחד מהם', 'info');
+      else if (!ok && ents.length > 1) this.toast(what + ' הזה לא אפשרי לכל הצורות ביחד. הציור לא השתנה', 'warn');
+      else if (!ok) this.toast('עם החוקים שיש עכשיו, הצורה לא יכולה לקבל את המספר הזה', 'warn');
       this.render();
       return ok;
     }
+    sound('lock');
+    for (const x of set) this.pop(x.c.id);
     this.scaleAdopted(k);
     this.refit(frame);
     if (fresh.length) {
@@ -713,10 +746,12 @@
     const M = this.M, c = M.con(cid);
     if (!c || c.type !== 'dim' || !!c.driving === !!on) return;
     if (on) {
-      if (this.implied.has(c.id)) { this.toast('הערך הזה נקבע על ידי האילוצים, לכן הוא יכול להיות רק מדידה', 'info'); return; }
+      if (this.implied.has(c.id)) { this.toast('את המספר הזה כבר קובעים החוקים של הציור, אז אין מה לנעול', 'info'); return; }
       c.value = M.dimValue(c);
       c.driving = true;
     } else c.driving = false;
+    sound(on ? 'lock' : 'tap');
+    this.pop(c.id);
     this.commit();
   };
 
@@ -751,6 +786,7 @@
     }
     if (!n) { this.toast('את הצירים ואת ראשית הצירים אי אפשר למחוק', 'info'); return; }
     M.gc();
+    sound('remove');
     this.sel.clear();
     this.commit();
   };
@@ -763,10 +799,11 @@
     this.sel.delete('k:' + cid);
     if (joint && !c.ent) this.sel.delete('p:' + c.p);
     if (this.hover === 'k:' + cid) this.hover = null;
+    sound('remove');
     this.commit();
     if (!joint) return;
     // nothing moves when points are separated, so say what changed
-    if (this.A.dof <= dof) this.toast('ההתלכדות נמחקה, אבל אילוצים אחרים עדיין מחזיקים את הנקודות יחד', 'info');
+    if (this.A.dof <= dof) this.toast('ההתלכדות נמחקה, אבל חוקים אחרים עדיין מחזיקים את הנקודות יחד', 'info');
     else if (c.p === 'O' && !c.ent) this.toast((shape ? 'הצורה' : 'הנקודה') + ' שוחררה מראשית הצירים. עכשיו אפשר לגרור אותה', 'ok');
     else this.toast('הנקודות נפרדו. עכשיו אפשר לגרור אחת מהן הצידה', 'ok');
   };
@@ -785,16 +822,17 @@
     const p = this.M.pt(P[0]);
     if (!p || p.fixed) return;
     if (p.trace) { delete p.trace; this.traces.delete(p.id); }
-    else { p.trace = true; this.toast('עקבות פעילים: גררו את השרטוט, והנקודה תצייר את המסלול שלה', 'info'); }
+    else { p.trace = true; sound('tap'); this.toast('עכשיו לנקודה יש צבע! גררו, או לחצו על «תנועה», והיא תצייר את המסלול שלה', 'info'); }
     this.commit();
   };
 
   App.clearTraces = function () {
     this.traces.clear();
     this.render();
+    UI().update();
   };
 
-  /** the thing that a "fix" would lock: {p} or {e}, or null */
+  /** the thing that a pin would hold: {p} or {e}, or null */
   App.fixTarget = function () {
     const { P, L, C, K } = this.selParts();
     if (K.length || P.length + L.length + C.length !== 1) return null;
@@ -811,10 +849,10 @@
     const t = this.fixTarget();
     if (!t) return;
     const old = this.fixOf(t);
-    if (old) { this.M.removeConstraint(old.id); this.commit(); return; }
+    if (old) { this.M.removeConstraint(old.id); sound('remove'); this.commit(); return; }
     const r = this.M.tryFix(t, this.A);
-    if (r.status === 'redundant') { this.toast('אין צורך: זה כבר נקבע לגמרי על ידי האילוצים', 'info'); return; }
-    this.report([r], 'קיבוע');
+    if (r.status === 'redundant') { this.toast('אין צורך: זה כבר לא יכול לזוז', 'info'); return; }
+    if (this.report([r], 'נעיצה')) sound('lock');
     this.commit();
   };
 
@@ -823,53 +861,16 @@
   App.beginDrag = function () {
     this.dragging = true;
     this.dragStart = this.M.snapshot();
+    this.hand = new Map();
     this.updateCursor();
     UI().update();
   };
 
   App.dragStep = function (fn) {
-    const M = this.M;
-    const before = M.snapshot();
-    const opts = fn() || {};
-    const targets = new Map();
-    for (const id of opts.drag || []) { const p = M.pt(id); if (p) targets.set(id, [p.x, p.y]); }
-    for (const id of opts.dragR || []) { const e = M.ent(id); if (e) targets.set(id, [e.r]); }
-    let ok = false;
-    for (const t of [1, 0.5, 0.25]) {
-      if (t < 1) {
-        M.restore(before);
-        for (const [id, v] of targets) {
-          const b = before.get(id);
-          if (!b) continue;
-          const p = M.pt(id);
-          if (p) { p.x = b[0] + (v[0] - b[0]) * t; p.y = b[1] + (v[1] - b[1]) * t; }
-          else { const e = M.ent(id); if (e) e.r = b[0] + (v[0] - b[0]) * t; }
-        }
-      }
-      const r = S.solve(M, { drag: opts.drag, dragR: opts.dragR, maxIter: 40 });
-      if (r.ok && !M.collapsed()) { ok = true; break; }
-    }
-    if (!ok) M.restore(before);
-    else this.afterMotion(before);
+    const M = this.M, before = M.snapshot(), opts = fn() || {};
+    MG.Motion.follow(opts.carried ? { M, view: this.view, traces: this.traces } : this, before, { drag: opts.drag, dragR: opts.dragR, hand: this.hand });
     this.requestRender();
     this.scheduleLive();
-  };
-
-  App.afterMotion = function (before) {
-    const minStep = 1.2 / this.view.s;
-    for (const p of this.M.points.values()) {
-      const b = before.get(p.id);
-      if (!b) continue;
-      const d = Math.hypot(p.x - b[0], p.y - b[1]);
-      if (d > 1e-9) this.travel.set(p.id, (this.travel.get(p.id) || 0) + d);
-      if (p.trace) {
-        let tr = this.traces.get(p.id);
-        if (!tr) { tr = [{ x: b[0], y: b[1] }]; this.traces.set(p.id, tr); }
-        const last = tr[tr.length - 1];
-        if (Math.hypot(p.x - last.x, p.y - last.y) >= minStep) tr.push({ x: p.x, y: p.y });
-        if (tr.length > 6000) tr.splice(0, tr.length - 6000);
-      }
-    }
   };
 
   App.endDrag = function () {
@@ -877,6 +878,27 @@
     this.dragging = false;
     this.updateCursor();
     this.commit();
+    this.noticeSteady();
+  };
+
+  /** the shape has changed and one number has not: say so, once for every number */
+  App.noticeSteady = function () {
+    if (this.challenge || !this.dragStart) return;
+    const M = this.M, was = this.dragStart;
+    const c = [...this.implied].map((id) => M.con(id)).find((x) => x && !x.quiet && !this.noticed.has(x.id));
+    if (!c) return;
+    const ids = [...M.involved(c)].filter((id) => M.pt(id) && was.has(id));
+    if (c.kind !== 'angle') for (const p of T.visiblePointIds(M)) if (was.has(p) && !ids.includes(p) && ids.length < 12) ids.push(p);
+    let most = 0;
+    for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
+      const a = was.get(ids[i]), b = was.get(ids[j]), d0 = Math.hypot(a[0] - b[0], a[1] - b[1]), d1 = G.dist(M.pt(ids[i]), M.pt(ids[j]));
+      if (d0 > 1e-6) most = Math.max(most, Math.abs(d1 / d0 - 1));
+    }
+    if (most < 0.18) return;
+    this.noticed.add(c.id);
+    this.pop(c.id);
+    sound('goal');
+    this.toast(`שמתם לב? הכול זז, ורק ${R.dimText(M, c)} לא השתנה`, 'wow');
   };
 
   App.cancelDrag = function () {
@@ -888,6 +910,7 @@
     this.boxVis = null;
     this.updateCursor();
     this.analyze();
+    if (this.motion) this.motion.restart();
     UI().update();
     this.render();
   };
@@ -915,7 +938,39 @@
   };
   App.fitView = function () {
     if (this.M.isEmpty()) this.defaultView();
-    else R.fit(Math.min(80, Math.max(36, Math.min(this.view.W, this.view.H) * 0.12)));
+    else R.fit(Math.min(96, Math.max(36, Math.min(this.view.W, this.view.H) * 0.15)));
+  };
+  /** show the square of `size` units around (cx, cy) in the part of the stage that no card covers */
+  App.showArea = function (view) {
+    const V = this.view, [cx, cy, size] = view, card = !this.isFree();
+    const b = { x0: 12, y0: 14, x1: V.W - 12, y1: V.H - 84 };
+    if (V.W <= 760) {
+      b.y1 = V.H - 132;
+      const end = card ? Math.max(66, UI().cardEnd()) + 8 : 0; // under the card, if there is enough room for a picture there
+      if (card) b.y0 = b.y1 - end >= 130 ? end : 74;
+    }
+    else if (card && !UI().docked()) b.x1 = V.W - 356;
+    const w = Math.max(60, b.x1 - b.x0), h = Math.max(60, b.y1 - b.y0);
+    V.s = this.clampZoom(Math.max(0.3, Math.min(w, h) / size));
+    V.cx = cx + (V.W / 2 - (b.x0 + b.x1) / 2) / V.s;
+    V.cy = cy - (V.H / 2 - (b.y0 + b.y1) / 2) / V.s;
+    this.framed = [V.cx, V.cy, V.s];
+  };
+  /** on a phone the card opened or folded: the picture moves with it, unless the page was moved or zoomed by hand */
+  App.reframe = function () {
+    const V = this.view, on = this.challenge || this.machine, f = this.framed;
+    if (!on || V.W > 760 || !f || f[0] !== V.cx || f[1] !== V.cy || f[2] !== V.s) return;
+    this.showArea(on.def.view || [45, 30, 130]);
+    this.render();
+  };
+  /** a saved view: the same centre, with a zoom that suits this screen, so a drawing from a computer fits a phone */
+  App.setView = function (v) {
+    if (!v || ![v.cx, v.cy, v.s].every((x) => typeof x === 'number' && isFinite(x)) || !(v.s > 0)) return false;
+    const V = this.view, m = Math.min(V.W, V.H);
+    V.cx = v.cx;
+    V.cy = v.cy;
+    V.s = this.clampZoom(typeof v.m === 'number' && v.m > 0 && m ? v.s * m / v.m : v.s);
+    return true;
   };
   App.zoomAt = function (spt, f) {
     const V = this.view;
@@ -930,6 +985,154 @@
     this.zoomAt({ x: this.view.W / 2, y: this.view.H / 2 }, f);
   };
 
+  /* ---------- motion ---------- */
+
+  /** the sketch moves by itself, and every rule holds on the way */
+  App.play = function () {
+    if (this.motion || this.dragging) return;
+    if (this.M.isEmpty()) { this.toast('קודם מציירים משהו, ואז רואים אותו זז', 'info'); return; }
+    if (this.toolId !== 'select' && this.toolId !== 'paint') this.setTool('select');
+    const one = this.sel.size === 1 ? [...this.sel][0] : '', m = this.machine;
+    const mo = new MG.Motion(this, { drive: m && m.drive, amp: m && m.def.amp, lead: one[0] === 'p' ? one.slice(2) : null });
+    if (mo.mode === 'still') {
+      sound('oops');
+      this.toast('אין לאן לזוז: הכול נעוץ במקום. מחקו חוק או מידה, ונסו שוב', 'info');
+      return;
+    }
+    this.motion = mo;
+    this._last = 0;
+    this._playT = performance.now();
+    sound('hop');
+    requestAnimationFrame((t) => this.tick(t));
+    UI().update();
+    this.refreshHint();
+  };
+
+  App.stopPlay = function (opts) {
+    if (!this.motion) return;
+    this.motion = null;
+    if (opts && opts.silent) return;
+    const step = this.hIndex;
+    this.commit();
+    if (this._stopTip || !this.isFree() || this.hIndex === step) return;
+    this._stopTip = true;
+    this.toast('רוצים את הציור כמו שהיה לפני התנועה? לחצו על ביטול', 'info');
+  };
+
+  App.togglePlay = function () { if (this.motion) this.stopPlay(); else this.play(); };
+
+  App.tick = function (now) {
+    const mo = this.motion;
+    if (!mo) return;
+    requestAnimationFrame((t) => this.tick(t));
+    const dt = Math.min(0.1, (now - (this._last || now)) / 1000);
+    this._last = now;
+    if (this.dragging || !dt) return; // the hand leads
+    const n = Math.max(1, Math.round(dt * 60));
+    let moved = false;
+    for (let i = 0; i < n; i++) moved = mo.step(dt / n) || moved;
+    if (mo.still) {
+      if (mo.o.drive) { mo.o.drive = null; mo.restart(); return; } // its parts were changed, so it goes its own way
+      this.stopPlay();
+      this.toast('זה לא מצליח להמשיך לזוז מכאן. נסו לגרור נקודה, ואז שוב', 'info');
+      return;
+    }
+    this.render();
+    this.scheduleLive();
+    if (!this._traceTip && this.isFree() && now - this._playT > 3500) {
+      this._traceTip = true;
+      if (![...this.M.points.values()].some((p) => p.trace)) this.toast('רוצים שהתנועה תצייר? לחצו על נקודה ובחרו «עקבות»', 'info');
+    }
+  };
+
+  /** 0 for none, or how many parts the picture has */
+  App.MIRRORS = [0, 2, 3, 4, 6, 8, 12];
+  App.setMirror = function (n) {
+    if (n === this.mirror) return;
+    this.mirror = n;
+    sound(n ? 'star' : 'undo');
+    this.fitView();
+    this.save();
+    UI().update();
+    this.render();
+  };
+
+  /** pieces of paper jump out of a place in the sketch */
+  App.sparkle = function (p, n) {
+    const r = R.canvas.getBoundingClientRect(), q = R.toS(p);
+    MG.Fx.burst(r.left + q.x, r.top + q.y, n || 12);
+  };
+
+  /* ---------- discoveries ---------- */
+
+  /** a theorem has appeared in the free drawing: it gets its card in the album */
+  App.discover = function () {
+    if (!this.isFree() || this.M.isEmpty()) return;
+    const found = MG.Cards.detect(this.M, this.album);
+    for (const c of found) this.unlock(c.id);
+    if (!found.length) return;
+    sound('find');
+    UI().found(found[0]);
+  };
+  App.unlock = function (id) {
+    if (this.album[id] || !MG.Cards.get(id)) return;
+    this.album[id] = 1;
+    store.set(KEY_ALBUM, this.album);
+  };
+
+  /* ---------- the free drawing, a challenge, or a machine ---------- */
+
+  App.isFree = function () { return !this.challenge && !this.machine; };
+  const narrow = () => !!(window.matchMedia && matchMedia('(max-width: 640px)').matches);
+
+  App.keepFree = function () {
+    const V = this.view;
+    this.free = { sketch: this.M.toJSON(), view: { cx: V.cx, cy: V.cy, s: V.s, m: Math.min(V.W, V.H) || 0 }, mirror: this.mirror };
+    store.set(KEY_FREE, this.free);
+  };
+
+  /** clear the table for something else; the free drawing is put aside, and comes back with openFree */
+  App.clearTable = function () {
+    this.stopPlay({ silent: true });
+    UI().hush();
+    if (this.isFree()) this.keepFree();
+    this.setTool('select');
+    clearTimeout(this._doneT);
+    this.challenge = this.machine = this.stars = this.props = this.anim = this.hover = null;
+    this.mirror = 0;
+    this.M.clear();
+    for (const x of [this.traces, this.travel, this.sel, this.pops, this.noticed]) x.clear();
+    this.history = [];
+    this.hIndex = -1;
+    this.seqHigh = 1;
+    this.wasFull = false;
+  };
+
+  App.openFree = function () {
+    if (this.isFree()) return;
+    const f = this.free;
+    this.clearTable();
+    if (f && f.sketch && f.sketch.app === 'mehuga') {
+      this.M.load(f.sketch);
+      S.solve(this.M, { maxIter: 60 });
+      this.mirror = this.MIRRORS.includes(f.mirror) ? f.mirror : 0;
+      if (!this.setView(f.view)) this.fitView();
+    } else { this.sample(); this.fitView(); }
+    this.commit({ silent: true });
+  };
+
+  /** the stars and the little pictures that come with a challenge or a machine */
+  App.dress = function () {
+    const ch = this.challenge, m = this.machine, def = ch ? ch.def : m ? m.def : null;
+    this.stars = ch && def.stars ? def.stars.map(([x, y]) => ({ x, y, on: false, t0: 0 })) : null;
+    this.props = def && def.props ? def.props((ch ? ch.st.ids : m.ids) || {}) : null;
+  };
+
+  App.restart = function () {
+    if (this.challenge) this.startChallenge(this.challenge.id);
+    else if (this.machine) this.openMachine(this.machine.kind, this.machine.id, this.machine.st);
+  };
+
   /* ---------- challenges ---------- */
 
   App.findChallenge = (id) => MG.Challenges.list.find((c) => c.id === id) || null;
@@ -937,39 +1140,17 @@
   App.startChallenge = function (id) {
     const def = this.findChallenge(id);
     if (!def) return;
-    const hadWork = !this.M.isEmpty(), view = this.viewState();
-    this.setTool('select');
-    this.M.clear();
-    this.M.seq = this.seqHigh;
-    this.traces.clear();
-    this.travel.clear();
-    this.sel.clear();
+    this.clearTable();
     const st = { ids: def.setup ? def.setup(this.M) || {} : {} };
-    const narrow = !!(window.matchMedia && matchMedia('(max-width: 640px)').matches);
-    this.challenge = { id, def, st, results: [], readout: '', celebrated: false, hint: false, collapsed: narrow };
+    this.challenge = { id, def, st, results: [], seen: null, readout: '', celebrated: false, hint: false, collapsed: narrow() && !def.guess };
+    this.dress();
     this.challengeView();
-    this.commit({ silent: true, view });
-    if (hadWork) this.toast('השרטוט הקודם לא אבד: אפשר לחזור אליו עם ביטול (Ctrl+Z)', 'info');
+    this.commit({ silent: true });
+    this.challengeView(); // again, now that the size of its card is known
+    if (def.tool) this.setTool(def.tool); // an empty page: the pencil is already in hand
   };
 
-  App.challengeView = function () {
-    const ch = this.challenge;
-    if (ch && ch.def.view) {
-      const [cx, cy, size] = ch.def.view;
-      const V = this.view;
-      V.cx = cx;
-      V.cy = cy;
-      V.s = Math.max(0.3, Math.min(V.W, V.H) / size);
-    } else if (this.M.isEmpty()) this.defaultView();
-    else this.fitView();
-  };
-
-  App.exitChallenge = function () {
-    if (!this.challenge) return;
-    this.challenge = null;
-    this.save();
-    UI().update();
-  };
+  App.challengeView = function () { this.showArea(this.challenge.def.view || [45, 30, 130]); };
 
   App.nextChallenge = function () {
     const list = MG.Challenges.list;
@@ -981,53 +1162,126 @@
     return list[(cur + 1) % list.length].id;
   };
 
+  App.guess = function (i) {
+    const ch = this.challenge;
+    if (!ch || !ch.def.guess || ch.st.guess != null || !ch.def.guess.options[i]) return;
+    ch.st.guess = i;
+    // what was moved before the guess doesn't count
+    this.travel.clear();
+    this.traces.clear();
+    ch.collapsed = narrow();
+    this.toast('ניחשתם! עכשיו גררו, וגלו מה באמת קורה', 'info');
+    this.checkChallenge();
+    this.save();
+    UI().update();
+    if (ch.collapsed) this.challengeView(); // the card folds, and the drawing gets its place
+    this.refreshHint();
+    this.render();
+  };
+
+  App.worldDone = function (w) { return MG.Challenges.list.every((c) => c.world !== w || this.progress[c.id]); };
+  /** every finished world gives חוגי a hat; wear puts it on, or takes it off */
+  App.wear = function (name) {
+    this.hat = this.hat === name ? null : name;
+    store.set(KEY_HAT, this.hat);
+    UI().repaint();
+  };
+
   App.checkChallenge = function () {
     const ch = this.challenge;
     if (!ch || !this.A) return;
-    const ctx = { M: this.M, A: this.A, st: ch.st, travel: this.travel, traces: this.traces };
+    const ctx = { M: this.M, A: this.A, st: ch.st, travel: this.travel, traces: this.traces }, def = ch.def;
     let res;
-    try { res = ch.def.check(ctx).map(Boolean); } catch (e) { res = ch.def.goals.map(() => false); }
+    try { res = def.check(ctx).map(Boolean); } catch (e) { res = def.goals.map(() => false); }
     ch.results = res;
-    try { ch.readout = ch.def.readout ? ch.def.readout(ctx) || '' : ''; } catch (e) { ch.readout = ''; }
-    const all = res.length > 0 && res.every(Boolean);
-    if (all && !ch.celebrated && !this.dragging) {
+    try { ch.readout = def.readout ? def.readout(ctx) || '' : ''; } catch (e) { ch.readout = ''; }
+    const first = !ch.seen, fresh = res.some((r, i) => r && !first && !ch.seen.has(i));
+    ch.seen = ch.seen || new Set();
+    res.forEach((r, i) => { if (r) ch.seen.add(i); });
+    let star = false;
+    (this.stars || []).forEach((s, i) => {
+      const on = !!(ch.st.on || [])[i];
+      if (on && !s.on && !first) { s.t0 = performance.now(); star = true; this.sparkle(s, 8); }
+      s.on = on;
+    });
+    const all = res.length > 0 && res.every(Boolean), won = all && !ch.celebrated && !this.dragging && !(def.hand && this.motion);
+    if (won) {
       ch.celebrated = true;
+      const had = this.worldDone(def.world);
       this.progress[ch.id] = true;
       store.set(KEY_PROGRESS, this.progress);
+      const world = !had && this.worldDone(def.world) ? MG.Challenges.WORLDS.find((w) => w.id === def.world) : null;
+      ch.prize = { card: def.card && !this.album[def.card] ? def.card : null, world };
+      if (def.card) this.unlock(def.card);
+      if (world && this.hat !== world.hat) this.wear(world.hat);
       clearTimeout(this._doneT);
-      this._doneT = setTimeout(() => { if (this.challenge === ch) UI().openModal('done'); }, 500);
-    }
+      this._doneT = setTimeout(() => {
+        if (this.challenge !== ch) return;
+        this.stopPlay();
+        this.setTool('select');
+        UI().openModal('done');
+      }, 700);
+    } else if (star) sound('star');
+    else if (fresh && !ch.celebrated) { sound('goal'); UI().cheer(); }
+  };
+
+  /* ---------- wonders, and cards to play with ---------- */
+
+  App.openMachine = function (kind, id, st, folded = narrow()) {
+    const def = kind === 'wonder' ? MG.Wonders.list.find((w) => w.id === id) : MG.Cards.get(id);
+    if (!def) return;
+    this.clearTable();
+    if (kind === 'wonder') this.machine = Object.assign({ kind, id, def, collapsed: folded }, MG.Wonders.open(def, this.M, st));
+    else { def.build(this.M); this.machine = { kind, id, def, ids: {}, st: {}, drive: null, collapsed: folded }; }
+    this.mirror = def.mirrorOf ? def.mirrorOf(this.machine.st) : def.mirror || 0;
+    this.dress();
+    this.showArea(def.view);
+    this.commit({ silent: true });
+    this.showArea(def.view); // again, now that the size of its card is known
+    if (kind === 'wonder' && !reduceMotion()) this.play();
+  };
+
+  /** the same machine with other sizes and colours */
+  App.shuffle = function () {
+    const m = this.machine;
+    if (!m || !m.def.shuffle) return;
+    this.openMachine(m.kind, m.id, m.def.shuffle(m.st), m.collapsed);
+    this.play();
+    UI().update();
+    sound('find');
   };
 
   /* ---------- files ---------- */
 
-  App.newSketch = function () {
-    if (this.M.isEmpty() && !this.challenge) { this.toast('הדף כבר ריק', 'info'); return; }
+  /** something new on the page of the free drawing; the step can be undone */
+  App.replaceSketch = function (fill, msg, kind) {
+    this.openFree();
+    this.stopPlay({ silent: true });
     const view = this.viewState();
-    this.challenge = null;
     this.setTool('select');
     this.M.clear();
     this.M.seq = this.seqHigh;
-    this.traces.clear();
-    this.sel.clear();
-    this.defaultView();
-    this.commit({ silent: true, view });
-    this.toast('דף חדש. אפשר לחזור לשרטוט הקודם עם ביטול (Ctrl+Z)', 'info');
-  };
-
-  App.openData = function (data) {
-    if (!data || data.app !== 'mehuga') { this.toast('הקובץ הזה אינו שרטוט של מחוגה', 'warn'); return; }
-    const view = this.viewState();
-    this.challenge = null;
-    this.setTool('select');
-    this.M.load(data);
-    this.M.seq = Math.max(this.M.seq, this.seqHigh);
-    S.solve(this.M, { maxIter: 60 });
+    fill();
+    this.mirror = 0;
     this.traces.clear();
     this.sel.clear();
     this.fitView();
     this.commit({ silent: true, view });
-    this.toast('השרטוט נפתח', 'ok');
+    this.toast(msg, kind || 'info');
+  };
+
+  App.newSketch = function () {
+    if (this.isFree() && this.M.isEmpty()) { this.toast('הדף כבר ריק', 'info'); return; }
+    this.replaceSketch(() => {}, 'דף חדש! אפשר לחזור לציור הקודם עם כפתור הביטול');
+  };
+
+  App.openData = function (data) {
+    if (!data || data.app !== 'mehuga') { this.toast('הקובץ הזה הוא לא ציור של מחוגה', 'warn'); return; }
+    this.replaceSketch(() => {
+      this.M.load(data);
+      this.M.seq = Math.max(this.M.seq, this.seqHigh);
+      S.solve(this.M, { maxIter: 60 });
+    }, 'הציור נפתח', 'ok');
   };
 
   App.openFile = function (file) {
@@ -1046,7 +1300,7 @@
   App.fileName = function (ext) {
     const d = new Date();
     const two = (n) => String(n).padStart(2, '0');
-    const base = this.challenge ? 'mehuga-' + this.challenge.id : 'mehuga';
+    const on = this.challenge || this.machine, base = on ? 'mehuga-' + on.id : 'mehuga';
     return `${base}-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}.${ext}`;
   };
 
@@ -1085,7 +1339,7 @@
   };
   App.exportPNG = async function () {
     if (!this.canSave()) return;
-    if (this.M.isEmpty()) { this.toast('אין עדיין מה לייצא', 'info'); return; }
+    if (this.M.isEmpty()) { this.toast('אין עדיין מה לשמור כתמונה', 'info'); return; }
     const blob = await R.exportPNG();
     if (blob) await this.saveFile(this.fileName('png'), blob);
   };
@@ -1101,14 +1355,16 @@
   /* ---------- saving state ---------- */
 
   App.state = function () {
-    const ch = this.challenge;
+    const ch = this.challenge, m = this.machine;
     const V = this.view;
     return {
       v: 1,
       sketch: this.M.toJSON(),
       view: { cx: V.cx, cy: V.cy, s: V.s, m: Math.min(V.W, V.H) || 0 },
       prefs: Object.assign({}, this.prefs),
+      mirror: this.mirror,
       challenge: ch ? { id: ch.id, st: ch.st, celebrated: ch.celebrated, collapsed: !!ch.collapsed } : null,
+      machine: m ? { kind: m.kind, id: m.id, ids: m.ids, st: m.st, collapsed: !!m.collapsed } : null,
     };
   };
 
@@ -1119,55 +1375,45 @@
 
   App.restoreState = function (st) {
     if (!st || typeof st !== 'object' || !st.sketch || st.sketch.app !== 'mehuga') return false;
+    const plain = (x) => (x && typeof x === 'object' ? x : {});
     this.M.load(st.sketch);
     S.solve(this.M, { maxIter: 60 });
-    if (st.prefs && typeof st.prefs === 'object') {
-      for (const k of Object.keys(this.prefs)) if (typeof st.prefs[k] === 'boolean') this.prefs[k] = st.prefs[k];
-    }
-    const c = st.challenge && this.findChallenge(st.challenge.id);
+    for (const k of Object.keys(this.prefs)) if (typeof plain(st.prefs)[k] === 'boolean') this.prefs[k] = st.prefs[k];
+    if (this.MIRRORS.includes(st.mirror)) this.mirror = st.mirror;
+    if (st.free) this.free = st.free;
+    const c = st.challenge && this.findChallenge(st.challenge.id), m = st.machine;
     if (c) {
       this.challenge = {
-        id: c.id, def: c, st: st.challenge.st && typeof st.challenge.st === 'object' ? st.challenge.st : { ids: {} },
-        results: [], readout: '', celebrated: !!st.challenge.celebrated, hint: false,
-        collapsed: !!st.challenge.collapsed || !!(window.matchMedia && matchMedia('(max-width: 640px)').matches),
+        id: c.id, def: c, st: Object.assign({ ids: {} }, plain(st.challenge.st)), results: [], seen: null, readout: '',
+        celebrated: !!st.challenge.celebrated, hint: false, collapsed: !!st.challenge.collapsed || narrow() && !(c.guess && plain(st.challenge.st).guess == null),
       };
+    } else if (m) {
+      const def = m.kind === 'wonder' ? MG.Wonders.list.find((w) => w.id === m.id) : MG.Cards.get(m.id), ids = plain(m.ids), k = plain(m.st);
+      if (def) this.machine = { kind: m.kind, id: m.id, def, ids, st: k, drive: def.drive ? (t) => def.drive(t, this.M, ids, k) : null, collapsed: !!m.collapsed || narrow() };
     }
-    const v = st.view;
-    if (v && [v.cx, v.cy, v.s].every((x) => typeof x === 'number' && isFinite(x)) && v.s > 0) {
-      this._restoredView = { cx: v.cx, cy: v.cy, s: this.clampZoom(v.s), m: typeof v.m === 'number' && v.m > 0 ? v.m : 0 };
-    }
+    this.dress();
+    this._restoredView = st.view;
     return true;
   };
 
   App.loadSample = function () {
-    const view = this.viewState();
-    this.challenge = null;
-    this.setTool('select');
-    this.sample();
-    this.traces.clear();
-    this.sel.clear();
-    this.fitView();
-    this.commit({ silent: true, view });
-    this.toast('זהו שרטוט לדוגמה: גררו את הקודקוד הכחול, והמעגל יישאר חסום', 'info');
+    this.replaceSketch(() => this.sample(), 'הנה דג! גררו את הסנפירים שלו, או לחצו על «תנועה»');
   };
 
-  /** the first thing a new visitor sees: an inscribed circle to drag around */
-  App.sample = function () {
-    const M = this.M;
+  /** the first thing on the page: a fish whose rules keep it a fish however it is pulled */
+  App.sample = function (M) {
+    M = M || this.M;
     M.clear();
     M.seq = Math.max(M.seq, this.seqHigh);
-    const A0 = M.pt('O'), B = M.addPoint(80, 0), C = M.addPoint(27, 54);
-    const lAB = M.addLine('O', B.id), lBC = M.addLine(B.id, C.id), lCA = M.addLine(C.id, 'O');
-    M.addConstraint({ type: 'horizontal', a: 'O', b: B.id, ent: lAB.id });
-    const a = G.dist(B, C), b = G.dist(C, A0), c = G.dist(A0, B), per = a + b + c;
-    const I = { x: (a * A0.x + b * B.x + c * C.x) / per, y: (a * A0.y + b * B.y + c * C.y) / per };
-    const r = (2 * Math.abs(G.polygonArea([A0, B, C]))) / per;
-    const ctr = M.addPoint(I.x, I.y);
-    const circ = M.addCircle(ctr.id, r);
-    for (const l of [lAB, lBC, lCA]) M.addConstraint(M.relSpec('tangentLC', l, circ));
-    M.addDim({ kind: 'dist', a: 'O', b: B.id, ent: lAB.id }, { x: 0, y: -12 });
-    M.addDim({ kind: 'radius', e: circ.id }, { x: -r * 0.7 - 16, y: r * 0.7 + 22 }, true);
-    S.solve(M, { maxIter: 60 });
+    const body = K.shape(M, [[12, 34], [46, 56], [78, 34], [46, 12]], 5), tail = K.shape(M, [body.p[2], [102, 54], [102, 14]], 2);
+    const eq = (a, b) => K.rule(M, { type: 'equalLength', l1: a, l2: b });
+    eq(body.l[0], body.l[3]);
+    eq(body.l[1], body.l[2]);
+    eq(tail.l[0], tail.l[2]);
+    const disc = (x, y, r, col) => { const e = M.addCircle(K.pt(M, x, y), r); e.col = col; return e; };
+    disc(32, 38, 5, 0);
+    disc(5, 60, 5, 6);
+    disc(14, 74, 3.4, 6);
   };
 
   /* ---------- theme ---------- */
@@ -1179,6 +1425,7 @@
     root.classList.toggle('dark', dark);
     R.readColors();
     if (R.canvas) this.render();
+    UI().repaint();
   };
 
   /* ---------- input ---------- */
@@ -1272,7 +1519,7 @@
     cv.addEventListener('pointerup', (e) => finish(e, false));
     cv.addEventListener('pointercancel', (e) => finish(e, true));
     cv.addEventListener('pointerleave', () => {
-      if (!input.pointers.size && App.toolId === 'select') App.setHover(null);
+      if (!input.pointers.size && (App.toolId === 'select' || App.toolId === 'paint')) App.setHover(null);
     });
     cv.addEventListener('contextmenu', (e) => e.preventDefault());
 
@@ -1308,6 +1555,10 @@
         if (e.key === 'Escape') { e.preventDefault(); UI().closeModal(); }
         return;
       }
+      if (MG.Pages.isOpen()) {
+        if (e.key === 'Escape') { e.preventDefault(); MG.Pages.close(); }
+        return;
+      }
       if (UI().menuOpen() && e.key === 'Escape') { e.preventDefault(); UI().closeMenu(); return; }
       if (typing) return;
       const mod = e.ctrlKey || e.metaKey;
@@ -1325,7 +1576,7 @@
         if (!input.space) { input.space = true; App.updateCursor(); }
         return;
       }
-      // with a line selected, a typed number goes straight into its length field
+      // with a line or a measurement selected, a typed number goes straight into its field
       if (App.toolId === 'select' && App.sel.size && /^[0-9.,]$/.test(e.key) && UI().focusSize()) return;
       if (App.tool.key && App.tool.key(e)) { e.preventDefault(); return; }
       if (e.key === 'Escape') { App.escape(); return; }
@@ -1338,6 +1589,7 @@
       const tool = TOOL_KEYS[e.code];
       if (tool) { App.setTool(tool); return; }
       if (e.code === 'KeyF') { App.fitView(); App.render(); return; }
+      if (e.code === 'KeyM') { App.togglePlay(); return; }
       const rel = { KeyH: 'horizontal', KeyV: 'vertical', KeyE: 'equal' }[e.code];
       if (rel && App.toolId === 'select') App.applyRelation(rel);
     });
@@ -1349,27 +1601,44 @@
 
   /* ---------- boot ---------- */
 
+  /** a link can lead straight to a page or a challenge: …/#map, …/#pythagoras */
+  App.route = function (name) {
+    if (!name) return false;
+    if (MG.Pages.has(name)) MG.Pages.open(name);
+    else if (name === 'free') { MG.Pages.close(); this.openFree(); }
+    else if (this.findChallenge(name)) {
+      MG.Pages.close();
+      if (!this.challenge || this.challenge.id !== name) this.startChallenge(name);
+    } else return false;
+    // a page that is opened again later goes on from where it was
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* not our address bar */ }
+    return true;
+  };
+
   function start(hot) {
     const cv = document.getElementById('cv');
     App.tool = T.tools.select;
+    MG.Sound.init();
+    MG.Fx.init(document.getElementById('fx'));
+    R.readColors();
     UI().init();
-    App.applyTheme();
     R.init(cv);
     R.canvas = cv;
     App.progress = store.get(KEY_PROGRESS) || {};
-    const restored = App.restoreState(hot && hot.sketch ? hot : null) || App.restoreState(store.get(KEY_SAVE));
+    App.album = store.get(KEY_ALBUM) || {};
+    App.hat = store.get(KEY_HAT);
+    App.free = store.get(KEY_FREE);
+    const kept = hot && hot.sketch ? hot : null;
+    const restored = App.restoreState(kept) || App.restoreState(store.get(KEY_SAVE));
     if (!restored) App.sample();
-    if (App._restoredView) {
-      // same centre, zoom scaled to this screen so a sketch saved on a computer still fits a phone
-      const rv = App._restoredView, V = App.view, m = Math.min(V.W, V.H);
-      V.cx = rv.cx;
-      V.cy = rv.cy;
-      V.s = rv.m && m ? App.clampZoom(rv.s * m / rv.m) : rv.s;
-    } else if (App.challenge) App.challengeView();
-    else App.fitView();
+    MG.Sound.enabled = App.prefs.sound;
+    UI().setPanel(App.prefs.panel);
+    R.resize();
+    if (!App.setView(App._restoredView)) { if (App.challenge) App.challengeView(); else App.fitView(); }
     App.setTool('select');
     App.commit({ silent: true });
     App.wasFull = App.isFull();
+    App.applyTheme();
 
     bindCanvas(cv);
     bindKeys();
@@ -1384,16 +1653,16 @@
       const mq = matchMedia('(prefers-color-scheme: dark)');
       if (mq.addEventListener) mq.addEventListener('change', () => App.applyTheme());
     }
-    if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => App.render());
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { App.render(); MG.Pages.repaint(); });
     window.addEventListener('pagehide', () => store.set(KEY_SAVE, App.state()));
-    try { if (window.claude && window.claude.hot && window.claude.hot.snapshot) window.claude.hot.snapshot(() => App.state()); } catch (e) { /* no hot reload here */ }
+    try { if (window.claude && window.claude.hot && window.claude.hot.snapshot) window.claude.hot.snapshot(() => Object.assign(App.state(), { free: App.free })); } catch (e) { /* no hot reload here */ }
 
-    if (!store.get(KEY_SEEN)) {
-      store.set(KEY_SEEN, 1);
-      UI().openModal('welcome');
-    } else if (!restored) {
-      App.toast('זהו שרטוט לדוגמה: גררו את הקודקוד הכחול, והמעגל יישאר חסום', 'info');
-    }
+    // a new visit starts at home; reloading the page goes on with the drawing
+    let here = !!kept;
+    try { here = here || !!sessionStorage.getItem('mehuga.here'); sessionStorage.setItem('mehuga.here', '1'); } catch (e) { /* always start at home */ }
+    const place = () => { try { return decodeURIComponent(location.hash.slice(1)); } catch (e) { return ''; } };
+    if (!App.route(place()) && !here) MG.Pages.open('home');
+    window.addEventListener('hashchange', () => App.route(place()));
     App.initDownloads();
   }
 

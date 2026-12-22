@@ -6,6 +6,7 @@
   const T = {};
   const App = () => MG.App;
   const R = () => MG.Render;
+  const sound = (name, arg) => { if (MG.Sound) MG.Sound.play(name, arg); };
   const SNAP = 11, DRAG_START = 4, TAP = 6;
 
   /** a finger covers more and wobbles more than a mouse: wider targets, and a small slip is still a tap */
@@ -33,6 +34,7 @@
     // the priorities let a point win over the lines it ends, yet keep a line easy to tap along its length
     const ptMax = touch ? 24 : SNAP, ptPri = touch ? 12 : 20;
     for (const id of T.visiblePointIds(M)) {
+      if (M.pt(id).plain) continue; // a corner that is only part of a picture
       if (opts.skip && opts.skip.has(id)) continue;
       const p = M.pt(id), q = Rr.toS(p);
       const d = Math.hypot(q.x - spt.x, q.y - spt.y);
@@ -50,7 +52,7 @@
       if (A.prefs.relations) {
         for (const b of Rr.hits.badges) {
           const d = Math.max(Math.abs(b.x - spt.x), Math.abs(b.y - spt.y));
-          if (d <= 10) consider('k:' + b.cid, d, touch ? -2 : 15);
+          if (d <= 12) consider('k:' + b.cid, d, touch ? -2 : 15);
         }
       }
     }
@@ -81,9 +83,55 @@
     return best;
   };
 
+  /** the smallest closed shape or circle around a world point: {lp} or {e} */
+  T.regionAt = function (w) {
+    const M = App().M, lp = T.loopAt(w);
+    let best = lp ? { lp } : null, area = lp ? Math.abs(G.polygonArea(lp.pts.map((id) => M.pt(id)))) : Infinity;
+    for (const e of M.entities.values()) {
+      if (e.type !== 'circle' || e.aux || G.dist(w, M.pt(e.c)) > e.r) continue;
+      const a = Math.PI * e.r * e.r;
+      if (a < area) { area = a; best = { e }; }
+    }
+    return best;
+  };
+
+  /** the points that move when a shape is taken by its colour: its corners, and everything that is drawn on it */
+  T.handful = function (rg) {
+    const M = App().M, ids = new Set(rg.lp ? rg.lp.pts : [rg.e.c]);
+    const P = rg.lp && rg.lp.pts.map((id) => M.pt(id));
+    const holds = (q, r) => (P
+      ? G.pointInPolygon(q, P) && P.every((a, i) => G.distToSeg(q, a, P[(i + 1) % P.length]) >= r)
+      : G.dist(q, M.pt(rg.e.c)) + r <= rg.e.r);
+    for (const e of M.userEntities()) {
+      const pts = M.entityPoints(e).map((id) => M.pt(id));
+      if (e !== rg.e && pts.every((p) => holds(p, e.type === 'circle' ? e.r : 0))) for (const p of pts) ids.add(p.id);
+    }
+    for (const p of M.points.values()) if (p.standalone && holds(p, 0)) ids.add(p.id);
+    return [...ids].filter((id) => !M.pt(id).fixed);
+  };
+
+  /** the points where two shapes cross */
+  T.meets = function (M, a, b) {
+    const on = (e, q) => { if (e.axis) return true; const t = G.project(q, M.pt(e.p1), M.pt(e.p2)).t; return t > -1e-6 && t < 1 + 1e-6; };
+    if (a.type === 'line' && b.type === 'line') {
+      const q = G.intersect(M.pt(a.p1), M.pt(a.p2), M.pt(b.p1), M.pt(b.p2));
+      return q && on(a, q) && on(b, q) ? [q] : [];
+    }
+    if (a.type === 'circle' && b.type === 'circle') {
+      const p = M.pt(a.c), q = M.pt(b.c), d = G.dist(p, q);
+      if (d < 1e-9 || d > a.r + b.r || d < Math.abs(a.r - b.r)) return [];
+      return [1, -1].map((s) => MG.Kit.meet(p, a.r, q, b.r, s));
+    }
+    const l = a.type === 'line' ? a : b, c = l === a ? b : a, o = M.pt(c.c);
+    const f = G.project(o, M.pt(l.p1), M.pt(l.p2)), h2 = c.r * c.r - G.dist(o, f) ** 2;
+    if (h2 < 0) return [];
+    const u = G.mul(G.norm(M.dir(l)), Math.sqrt(h2));
+    return [G.add(f, u), G.sub(f, u)].filter((q) => on(l, q));
+  };
+
   /* ---------- inference ---------- */
   /**
-   * Where should a click land? Snaps to points, midpoints, curves, then
+   * Where should a click land? Snaps to points, midpoints and crossings, curves, then
    * horizontal/vertical (opts.from) and alignment with other points.
    */
   T.infer = function (spt, opts) {
@@ -121,6 +169,26 @@
       const d = Math.hypot(q.x - spt.x, q.y - spt.y);
       if (d < bd) { bd = d; bm = { e, m }; }
     }
+
+    const w = out.w;
+    // two shapes cross here: this is where the needle of a pair of compasses goes
+    if (!opts.drag) {
+      const near = [...M.entities.values()].filter((e) => !skipEnt.has(e.id) && s * 0.6 * (e.type === 'circle'
+        ? Math.abs(G.dist(w, M.pt(e.c)) - e.r) : e.axis ? G.distToLine(w, M.pt(e.p1), M.pt(e.p2)) : G.distToSeg(w, M.pt(e.p1), M.pt(e.p2))) < SNAP);
+      let bx = null;
+      for (let i = 0; i < near.length; i++) for (let j = i + 1; j < near.length; j++) {
+        for (const x of T.meets(M, near[i], near[j])) {
+          const d = G.dist(x, w) * s;
+          if (d < bd) { bd = d; bx = { x, on: [near[i].id, near[j].id] }; }
+        }
+      }
+      if (bx) {
+        out.w = bx.x;
+        out.snap = { kind: 'cross', on: bx.on };
+        out.badges.push('cross');
+        return out;
+      }
+    }
     if (bm) {
       out.w = bm.m;
       out.snap = { kind: 'mid', l: bm.e.id };
@@ -128,7 +196,6 @@
       return out;
     }
 
-    const w = out.w;
     let bc = null;
     bd = CURVE;
     for (const e of M.entities.values()) {
@@ -178,6 +245,16 @@
       if (!gx && out.hv !== 'vertical') out.w.x = Math.round(out.w.x / st) * st;
       if (!gy && out.hv !== 'horizontal') out.w.y = Math.round(out.w.y / st) * st;
     }
+
+    // the grid may have moved it right onto something that is already there: what looks joined is joined
+    if (!opts.drag) {
+      const px = 1 / s;
+      const p = [...vis].filter((id) => !skip.has(id)).map((id) => M.pt(id)).find((o) => G.dist(o, out.w) < px);
+      if (p) return { w: { x: p.x, y: p.y }, snap: { kind: 'point', id: p.id }, guides: [], badges: ['coincident'], hv: null };
+      const e = [...M.userEntities()].find((o) => !skipEnt.has(o.id) && (o.type === 'circle'
+        ? Math.abs(G.dist(M.pt(o.c), out.w) - o.r) : G.distToSeg(out.w, M.pt(o.p1), M.pt(o.p2))) < px / 2);
+      if (e) { out.snap = { kind: 'curve', e: e.id }; out.badges.push('onCurve'); }
+    }
     return out;
   };
 
@@ -188,10 +265,8 @@
     const p = M.addPoint(inf.w.x, inf.w.y, opts && opts.standalone ? { standalone: true } : null);
     const rels = [];
     if (inf.snap && inf.snap.kind === 'mid') rels.push({ type: 'midpoint', p: p.id, l: inf.snap.l });
-    if (inf.snap && inf.snap.kind === 'curve') {
-      const e = M.ent(inf.snap.e);
-      rels.push(e.type === 'line' ? { type: 'pointOnLine', p: p.id, l: e.id } : { type: 'pointOnCircle', p: p.id, e: e.id });
-    }
+    const on = !inf.snap ? [] : inf.snap.kind === 'curve' ? [inf.snap.e] : inf.snap.kind === 'cross' ? inf.snap.on : [];
+    for (const id of on) rels.push(M.ent(id).type === 'line' ? { type: 'pointOnLine', p: p.id, l: id } : { type: 'pointOnCircle', p: p.id, e: id });
     return { id: p.id, existing: false, rels };
   };
 
@@ -213,14 +288,15 @@
     st: null,
     reset() { this.st = null; },
     hint() {
-      const A = App(), n = A.sel.size, s = A.selParts();
-      if (!n) return 'לחצו על קו כדי לקבוע אורך · אפשר לבחור כמה צורות ביחד · גררו נקודה כחולה כדי לחקור';
-      const clear = 'לחיצה על רקע ריק מנקה';
-      if (s.K.length) return ({ dim: 'הקלידו ערך כדי לקבוע את המידה · ', coincident: 'מחיקת ההתלכדות מפרידה בין הנקודות · ' }[s.K[0].type] || 'אפשר למחוק את האילוץ בסרגל שלידו · ') + clear;
-      if (n > 1) return `נבחרו ${n} צורות · לחצו על צורה כדי להוסיף או להסיר אותה · ` + clear;
+      const A = App(), n = A.sel.size, s = A.selParts(), ch = A.challenge;
+      if (A.motion) return 'הכול זז, והחוקים נשמרים · אפשר לגרור תוך כדי תנועה';
+      if (!n && ch && ch.def.guess && ch.st.guess == null) return 'קודם מנחשים! מה נראה לכם?';
+      if (!n && A.M.isEmpty()) return 'דף חלק! בחרו כלי וציירו משהו';
+      if (!n) return A.A && A.A.dof ? 'גררו נקודה כחולה וגלו מה קורה · לחצו על קו כדי לקבוע אורך' : 'הכול נעוץ במקום · לחצו על צורה כדי לשנות אותה';
+      if (s.K.length) return { dim: 'הקלידו מספר, והציור ישתנה בהתאם', coincident: 'מחיקת ההתלכדות מפרידה בין הנקודות' }[s.K[0].type] || 'זה חוק של הציור · אפשר למחוק אותו כאן לידו';
+      if (n > 1) return `בחרתם ${n} צורות · אפשר להוסיף עוד, או לבחור להן חוק`;
       const e = s.C[0] || s.L.find((l) => !l.axis);
-      const typed = e && !isTouch() && !A.sizeSettled(e) ? `הקלידו מספר כדי לקבוע ${s.C.length ? 'רדיוס' : 'אורך'} · ` : '';
-      return typed + 'לחצו על עוד צורות כדי לבחור כמה ביחד · ' + clear;
+      return (e && !isTouch() && !A.sizeSettled(e) ? `הקלידו מספר כדי לקבוע ${s.C.length ? 'רדיוס' : 'אורך'} · ` : '') + 'לחצו על עוד צורה כדי לבחור את שתיהן ביחד';
     },
     down(ev) {
       this.st = { at: ev.spt, key: T.pick(ev.spt, { axes: true }), moved: false, mode: null, w0: R().toW(ev.spt) };
@@ -230,8 +306,8 @@
       if (!st) {
         let key = T.pick(ev.spt, { axes: true });
         if (!key) {
-          const lp = T.loopAt(R().toW(ev.spt));
-          key = lp ? 'loop:' + lp.edges[0] : null;
+          const rg = T.regionAt(R().toW(ev.spt));
+          key = !rg ? null : rg.lp ? 'loop:' + rg.lp.edges[0] : 'disc:' + rg.e.id;
         }
         A.setHover(key);
         return;
@@ -239,7 +315,7 @@
       if (!st.moved) {
         if (Math.hypot(ev.spt.x - st.at.x, ev.spt.y - st.at.y) < dragStart()) return;
         st.moved = true;
-        this.begin(st);
+        this.begin(st, ev);
       }
       this.drag(st, ev);
     },
@@ -250,9 +326,15 @@
       if (st.moved) this.end(st, ev);
       else App().clickSelect(st.key, ev);
     },
-    begin(st) {
+    begin(st, ev) {
       const A = App(), M = A.M, k = st.key;
       st.mode = 'box';
+      const rg = k || ev.shift ? null : T.regionAt(st.w0), all = rg ? T.handful(rg) : [];
+      if (all.length) {
+        st.mode = 'shape';
+        st.from = all.map((id) => ({ id, x: M.pt(id).x, y: M.pt(id).y }));
+        st.disc = !!rg.e;
+      }
       if (k && k[0] === 'p') {
         const p = M.pt(k.slice(2));
         if (p && !p.fixed) {
@@ -281,7 +363,7 @@
         st.mode = c && c.type === 'dim' ? 'label' : 'none';
         st.c = c;
       }
-      if (st.mode === 'point' || st.mode === 'line' || st.mode === 'radius') A.beginDrag();
+      if (['point', 'line', 'radius', 'shape'].includes(st.mode)) A.beginDrag();
     },
     drag(st, ev) {
       const A = App(), M = A.M, w = R().toW(ev.spt);
@@ -305,6 +387,15 @@
             a.x = st.o1.x + d.x; a.y = st.o1.y + d.y;
             b.x = st.o2.x + d.x; b.y = st.o2.y + d.y;
             return { drag: new Set([a.id, b.id]) };
+          });
+          break;
+        }
+        case 'shape': {
+          // a whole shape that is carried to another place has not been tried out, so that doesn't count for a challenge
+          const d = G.sub(w, st.w0);
+          A.dragStep(() => {
+            for (const o of st.from) { const p = M.pt(o.id); p.x = o.x + d.x; p.y = o.y + d.y; }
+            return { drag: new Set(st.from.map((o) => o.id)), carried: !st.disc };
           });
           break;
         }
@@ -333,7 +424,7 @@
         A.snapVis = null;
         A.endDrag();
         if (st.inf) A.dropRelation(st.id, st.inf);
-      } else if (st.mode === 'line' || st.mode === 'radius') A.endDrag();
+      } else if (st.mode === 'line' || st.mode === 'radius' || st.mode === 'shape') A.endDrag();
       else if (st.mode === 'label') A.commit({ quiet: true });
       else if (st.mode === 'box') {
         A.boxVis = null;
@@ -355,9 +446,9 @@
       inf: null,
       reset() { this.st = null; this.inf = null; },
       hint() {
-        if (!this.st) return closing ? 'לחצו על הקודקוד הראשון של המצולע' : 'לחצו כדי להתחיל קטע (או גררו)';
-        if (closing) return this.st.count < 2 ? 'לחצו על הקודקוד הבא' : 'לחצו על הקודקוד הראשון כדי לסגור · Enter לסגירה';
-        return 'לחצו לסיום הקטע · אפשר להמשיך לשרשר · Esc לסיום';
+        if (!this.st) return closing ? 'לחצו במקום שבו תהיה הפינה הראשונה' : 'לחצו בהתחלה של הקו, ואז בסוף שלו';
+        if (closing) return this.st.count < 2 ? 'ועכשיו הפינה הבאה' : 'עוד פינה, או לחיצה על הראשונה כדי לסגור את הצורה';
+        return 'לחצו בסוף הקו · אפשר להמשיך משם לעוד קו' + (isTouch() ? '' : ' · Esc לסיום');
       },
       inferAt(spt) {
         const M = App().M;
@@ -390,7 +481,8 @@
       },
       begin(inf) {
         const r = T.resolvePoint(inf);
-        this.st = { first: r.id, last: r.id, count: 0, pending: r.rels };
+        this.st = { first: r.id, last: r.id, count: 0, pending: r.rels, path: [r.id] };
+        sound('place', 0);
       },
       place(inf) {
         const A = App(), M = A.M, st = this.st;
@@ -406,6 +498,8 @@
         if (inf.hv) M.tryAdd({ type: inf.hv, a: st.last, b: end.id, ent: l.id });
         st.count++;
         st.last = end.id;
+        st.path.push(end.id);
+        sound(target === st.first ? 'close' : 'place', st.count);
         A.commit({ quiet: true });
         if (target === st.first || (target && !closing)) this.finish();
       },
@@ -414,6 +508,7 @@
         if (!st) return;
         if (closing && st.count >= 2 && !M.lineBetween(st.last, st.first)) {
           M.addLine(st.last, st.first);
+          sound('close');
           A.commit({ quiet: true });
         }
         this.finish();
@@ -448,11 +543,13 @@
       preview(Rr) {
         const M = App().M, st = this.st, inf = this.inf;
         if (!st || !inf || !M.pt(st.last)) return;
-        const a = M.pt(st.last);
+        const a = M.pt(st.last), home = inf.snap && inf.snap.kind === 'point' && inf.snap.id === st.first;
+        const path = st.path.map((id) => M.pt(id)).filter(Boolean);
+        if (closing || home) Rr.prev.fill(home ? path : [...path, inf.w], App().nextColor());
         Rr.prev.line(a, inf.w);
         if (closing && st.count >= 1 && M.pt(st.first)) Rr.prev.line(inf.w, M.pt(st.first), true);
         Rr.prev.dot(inf.w);
-        Rr.prev.tag(inf.w, [G.fmt(G.dist(a, inf.w), 1), fmtAng(a, inf.w)]);
+        if (G.dist(a, inf.w) > 1e-6) Rr.prev.tag(inf.w, [G.fmt(G.dist(a, inf.w), 1), fmtAng(a, inf.w)]);
       },
     };
   }
@@ -500,7 +597,7 @@
   const circle = twoClick({
     id: 'circle',
     snapSecond: true,
-    hint() { return this.c ? 'לחצו על נקודה שהמעגל יעבור דרכה' : 'לחצו במרכז המעגל'; },
+    hint() { return this.c ? 'עכשיו פותחים את המחוגה: לחצו איפה שהמעגל יעבור' : 'לחצו במרכז של המעגל'; },
     second(spt) { return T.infer(spt); },
     create(inf) {
       const A = App(), M = A.M;
@@ -510,11 +607,13 @@
       const e = M.addCircle(cr.id, r);
       T.applyRels(cr.rels);
       if (inf.snap && inf.snap.kind === 'point' && inf.snap.id !== cr.id) M.tryAdd({ type: 'pointOnCircle', p: inf.snap.id, e: e.id });
+      sound('circle');
       A.commit({ quiet: true });
     },
     preview(Rr) {
       if (!this.c || !this.inf) return;
       const r = G.dist(this.c.w, this.inf.w);
+      Rr.prev.disc(this.c.w, r, App().nextColor({ x: this.c.w.x, y: this.c.w.y, r }));
       Rr.prev.circle(this.c.w, r);
       Rr.prev.line(this.c.w, this.inf.w, true);
       Rr.prev.dot(this.c.w);
@@ -526,7 +625,7 @@
     id: 'regular',
     n: 6,
     snapSecond: false,
-    hint() { return this.c ? 'לחצו כדי לקבוע גודל וסיבוב' : 'לחצו במרכז המצולע המשוכלל'; },
+    hint() { return this.c ? 'לחצו שוב כדי לקבוע גודל וכיוון' : 'בחרו כמה צלעות, ולחצו במרכז של הצורה'; },
     second(spt) { return { w: R().toW(spt) }; },
     geom(w) {
       const c = this.c.w, n = this.n;
@@ -560,16 +659,17 @@
         }
         if (best) M.tryAdd({ type: 'horizontal', a: best.p1, b: best.p2, ent: best.id });
       }
+      sound('close');
       A.commit({ quiet: true });
     },
     preview(Rr) {
       if (!this.c || !this.inf) return;
       const g = this.geom(this.inf.w);
+      Rr.prev.fill(g.pts, App().nextColor());
       Rr.prev.circle(this.c.w, g.r, true);
-      Rr.prev.poly(g.pts, true);
+      Rr.prev.poly(g.pts);
       Rr.prev.dot(this.c.w);
-      const side = 2 * g.r * Math.sin(Math.PI / this.n);
-      Rr.prev.tag(this.inf.w, ['n=' + this.n, 'a=' + G.fmt(side, 1), g.snapped ? '⊥' : '']);
+      Rr.prev.tag(this.inf.w, [G.fmt(2 * g.r * Math.sin(Math.PI / this.n), 1)]);
     },
   });
 
@@ -578,7 +678,7 @@
     id: 'point',
     inf: null,
     reset() { this.inf = null; },
-    hint() { return 'לחצו כדי להוסיף נקודה · על קו או מעגל היא תישאר עליו'; },
+    hint() { return 'לחצו כדי לשים נקודה · על קו או על מעגל היא תישאר עליו'; },
     move(ev) {
       this.inf = T.infer(ev.spt);
       App().snapVis = this.inf;
@@ -591,6 +691,7 @@
       if (inf.snap && inf.snap.kind === 'point') { A.toast('כאן כבר יש נקודה', 'info'); return; }
       const r = T.resolvePoint(inf, { standalone: true });
       T.applyRels(r.rels);
+      sound('place', 4);
       A.commit({ quiet: true });
     },
     preview(Rr) { if (this.inf) Rr.prev.dot(this.inf.w); },
@@ -604,9 +705,9 @@
     hov: null,
     reset() { this.picks = []; this.cur = null; this.hov = null; },
     hint() {
-      if (!this.picks.length) return 'לחצו על קטע, מעגל או נקודה שתרצו למדוד';
-      if (this.picks.length === 1) return 'לחצו על עצם נוסף — או במקום ריק כדי להציב את המידה';
-      return 'לחצו במקום שבו תופיע המידה';
+      if (!this.picks.length) return 'מה מודדים? לחצו על קו, על מעגל או על נקודה';
+      if (this.picks.length === 1) return 'לחצו במקום ריק כדי לשים שם את המספר · או על עוד קו, כדי למדוד זווית';
+      return 'לחצו במקום שבו יופיע המספר';
     },
     toPick(key) {
       if (!key) return null;
@@ -650,7 +751,7 @@
       this.picks = [];
       this.sync();
       if (!spec) {
-        A.toast('את זה אי אפשר למדוד — נסו קטע, מעגל, או שני עצמים', 'info');
+        A.toast('את זה אי אפשר למדוד. נסו קו, מעגל, או שני קווים', 'info');
         A.refreshHint();
         return;
       }
@@ -681,6 +782,36 @@
     },
   };
 
+  /* ---------- paint ---------- */
+  const paint = {
+    id: 'paint',
+    reset() { this.over = null; },
+    hint() { return App().brush < 0 ? 'לחצו על צורה כדי לנקות אותה מצבע' : 'בחרו צבע, ולחצו על צורה או על קו'; },
+    /** a line under the pointer, or else the area around it */
+    target(spt) {
+      const A = App(), M = A.M, w = R().toW(spt), s = A.view.s;
+      let line = null, near = isTouch() ? 12 : 6;
+      for (const e of M.userEntities()) {
+        const d = (e.type === 'line' ? G.distToSeg(w, M.pt(e.p1), M.pt(e.p2)) : Math.abs(G.dist(w, M.pt(e.c)) - e.r)) * s;
+        if (d < near) { near = d; line = e; }
+      }
+      return line ? { line } : T.regionAt(w);
+    },
+    keyOf(t) { return !t ? null : t.line ? 'e:' + t.line.id : t.lp ? 'loop:' + t.lp.edges[0] : 'disc:' + t.e.id; },
+    move(ev) { App().setHover(this.keyOf(this.target(ev.spt))); },
+    up(ev) {
+      if (ev.button !== 0) return;
+      const A = App(), M = A.M, t = this.target(ev.spt);
+      if (!t) { A.toast('כאן אין מה לצבוע. לחצו בתוך צורה סגורה או על קו', 'info'); return; }
+      if (t.line) { if (A.brush < 0) delete t.line.ink; else t.line.ink = A.brush; }
+      else if (t.lp) M.paintRegion(t.lp, A.brush);
+      else t.e.col = A.brush;
+      if (!t.line) A.pop(t.lp ? t.lp.edges[0] : t.e.id);
+      sound(A.brush < 0 ? 'remove' : 'paint');
+      A.commit({ quiet: true });
+    },
+  };
+
   T.tools = {
     select,
     point,
@@ -689,6 +820,7 @@
     regular,
     circle,
     measure,
+    paint,
   };
 
   MG.Tools = T;

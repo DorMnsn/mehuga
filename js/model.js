@@ -22,6 +22,20 @@
     else delete p.standalone;
   };
 
+  /**
+   * Colours are places in the palette. col fills a closed shape or a circle (-1: left empty),
+   * ink draws a line or a circle in colour. Anything else in a file is dropped.
+   */
+  const COLORS = 8;
+  const isColor = (v, least) => Number.isInteger(v) && v >= least && v < COLORS;
+  const LOOKS = ['rod', 'ladder']; // parts of machines are drawn thicker than lines
+  const cleanLook = (e) => {
+    if ('col' in e && !isColor(e.col, -1)) delete e.col;
+    if ('ink' in e && !isColor(e.ink, 0)) delete e.ink;
+    if ('look' in e && !LOOKS.includes(e.look)) delete e.look;
+    return e;
+  };
+
   class Sketch {
     constructor(data) {
       this.clear();
@@ -32,6 +46,7 @@
       this.points = new Map();
       this.entities = new Map();
       this.constraints = new Map();
+      this.fills = new Map(); // colours of regions that share their sides with others, by regionKey
       this.seq = 1;
       this.points.set('O', { id: 'O', x: 0, y: 0, fixed: true, origin: true });
       this.points.set('XD', { id: 'XD', x: 1, y: 0, fixed: true, hidden: true });
@@ -205,6 +220,7 @@
       for (const c of [...this.constraints.values()]) {
         if (!this.valid(c) || (c.type === 'fix' && !c.p && !c.e)) this.constraints.delete(c.id);
       }
+      for (const key of [...this.fills.keys()]) if (!key.split(' ').every((id) => this.entities.has(id))) this.fills.delete(key);
     }
 
     /* ---------- serialisation ---------- */
@@ -219,6 +235,7 @@
         entities: this.userEntities().map(strip),
         constraints: [...this.constraints.values()].map(strip),
         ...(Object.keys(origin).length ? { origin } : {}),
+        ...(this.fills.size ? { fills: Object.fromEntries(this.fills) } : {}),
       };
     }
     load(data) {
@@ -230,6 +247,8 @@
         if (!p || !okId(p.id) || SPECIAL.has(p.id)) continue;
         const q = Object.assign({}, p, { x: num(p.x), y: num(p.y) });
         setFree(q, Math.min(99, freeCount(q)));
+        if ('label' in q && typeof q.label !== 'string') delete q.label;
+        else if (q.label) q.label = q.label.slice(0, 24);
         this.points.set(q.id, q);
       }
       if (data.origin && typeof data.origin === 'object') {
@@ -239,8 +258,8 @@
       }
       for (const e of data.entities || []) {
         if (!e || !okId(e.id) || e.axis) continue;
-        if (e.type === 'line' && this.points.has(e.p1) && this.points.has(e.p2) && e.p1 !== e.p2) this.entities.set(e.id, Object.assign({}, e));
-        if (e.type === 'circle' && this.points.has(e.c)) this.entities.set(e.id, Object.assign({}, e, { r: Math.abs(num(e.r)) || 1 }));
+        if (e.type === 'line' && this.points.has(e.p1) && this.points.has(e.p2) && e.p1 !== e.p2) this.entities.set(e.id, cleanLook(Object.assign({}, e)));
+        if (e.type === 'circle' && this.points.has(e.c)) this.entities.set(e.id, cleanLook(Object.assign({}, e, { r: Math.abs(num(e.r)) || 1 })));
       }
       for (const c of data.constraints || []) {
         if (!c || !okId(c.id) || typeof c.type !== 'string') continue;
@@ -253,6 +272,9 @@
           k.driving = !!k.driving;
         }
         if (this.valid(k)) this.constraints.set(k.id, k);
+      }
+      if (data.fills && typeof data.fills === 'object') {
+        for (const key of Object.keys(data.fills)) if (isColor(data.fills[key], -1)) this.fills.set(key, data.fills[key]);
       }
       let mx = 0;
       const all = [...this.points.keys(), ...this.entities.keys(), ...this.constraints.keys()];
@@ -704,7 +726,10 @@
 
     /* ---------- closed loops (for fills, areas, challenges) ---------- */
 
-    /** chains where every point meets exactly two (non-aux) segments */
+    /**
+     * Closed shapes, as {pts, edges}: chains where every point meets exactly two (non-aux)
+     * segments, and the separate regions of shapes that share corners.
+     */
     loops() {
       const deg = new Map(), adj = new Map();
       const lines = this.userEntities().filter((e) => e.type === 'line' && !e.aux);
@@ -733,7 +758,110 @@
         }
         if (ok && pts.length >= 3) out.push({ pts, edges });
       }
+      const done = new Set();
+      for (const lp of out) for (const id of lp.edges) done.add(id);
+      return out.concat(this.faces(lines.filter((l) => !done.has(l.id))));
+    }
+
+    /** the regions that segments with common corners enclose, such as two squares on one side */
+    faces(lines) {
+      const at = new Map();
+      for (const l of lines) for (const p of [l.p1, l.p2]) at.set(p, (at.get(p) || 0) + 1);
+      // a line that leads nowhere encloses nothing
+      for (let again = true; again;) {
+        const rest = lines.filter((l) => at.get(l.p1) > 1 && at.get(l.p2) > 1);
+        again = rest.length < lines.length;
+        for (const l of lines) if (!rest.includes(l)) for (const p of [l.p1, l.p2]) at.set(p, at.get(p) - 1);
+        lines = rest;
+      }
+      if (lines.length < 3) return [];
+      const ways = new Map();
+      for (const l of lines) {
+        for (const [a, b] of [[l.p1, l.p2], [l.p2, l.p1]]) {
+          if (!ways.has(a)) ways.set(a, []);
+          ways.get(a).push({ to: b, l: l.id, ang: G.angle(G.sub(this.pt(b), this.pt(a))) });
+        }
+      }
+      for (const w of ways.values()) w.sort((x, y) => x.ang - y.ang);
+      const seen = new Set(), out = [];
+      for (const [a0, ws] of ways) {
+        for (const w0 of ws) {
+          if (seen.has(a0 + '>' + w0.l)) continue;
+          // keep the region on the left: at each corner take the first way clockwise from the one behind
+          const pts = [], edges = [];
+          let a = a0, w = w0;
+          while (!seen.has(a + '>' + w.l)) {
+            seen.add(a + '>' + w.l);
+            pts.push(a);
+            edges.push(w.l);
+            const next = ways.get(w.to), back = w.l;
+            const i = next.findIndex((x) => x.l === back);
+            a = w.to;
+            w = next[(i + next.length - 1) % next.length];
+          }
+          const area = G.polygonArea(pts.map((id) => this.pt(id)));
+          if (pts.length >= 3 && area > 1e-6) out.push({ pts, edges });
+        }
+      }
       return out;
+    }
+
+    /* ---------- colours ---------- */
+
+    regionKey(lp) { return [...lp.edges].sort().join(' '); }
+
+    /** the colour of a closed shape: its own, or the one that most of its sides have; null when there is none yet */
+    regionColor(lp) {
+      const own = this.fills.get(this.regionKey(lp));
+      if (own != null) return own;
+      const n = new Map();
+      for (const id of lp.edges) { const c = this.ent(id).col; if (c != null) n.set(c, (n.get(c) || 0) + 1); }
+      let best = null;
+      for (const [c, k] of n) if (best == null || k > n.get(best)) best = c;
+      return best;
+    }
+
+    /** colour a closed shape. Its sides remember the colour, unless a neighbour shares one of them */
+    paintRegion(lp, col) {
+      const key = this.regionKey(lp);
+      const shared = this.loops().some((o) => this.regionKey(o) !== key && o.edges.some((id) => lp.edges.includes(id)));
+      if (shared) { this.fills.set(key, col); return; }
+      this.fills.delete(key);
+      for (const id of lp.edges) this.ent(id).col = col;
+    }
+
+    /**
+     * the colour that is used least. order: the palette, first choice first.
+     * disc {x, y, r}: a new circle that crosses another one takes a colour next to it in the rainbow, because those two mix well
+     */
+    nextColor(order, disc) {
+      const last = disc && this.userEntities().filter((e) => {
+        if (e.type !== 'circle' || e.col == null || e.col < 0) return false;
+        const d = G.dist(this.pt(e.c), disc);
+        return d < e.r + disc.r && d > Math.abs(e.r - disc.r);
+      }).pop();
+      if (last) order = order.map((_, i) => (last.col + 1 + i) % order.length); // the palette is numbered in the order of the rainbow
+      const n = new Map(order.map((c) => [c, 0])), count = (c) => { if (n.has(c)) n.set(c, n.get(c) + 1); };
+      for (const lp of this.loops()) count(this.regionColor(lp));
+      for (const e of this.userEntities()) if (e.type === 'circle' && !e.aux) count(e.col);
+      return order.reduce((a, b) => (n.get(b) < n.get(a) ? b : a));
+    }
+
+    /** give every new closed shape and circle a colour of its own; returns the ids of those that got one */
+    colorNew(order) {
+      const fresh = [], open = (lp) => lp.edges.filter((id) => this.ent(id).col == null);
+      for (const lp of this.loops()) {
+        const mine = open(lp);
+        // a shape that is closed mostly by old sides belongs with its neighbour
+        if (this.fills.has(this.regionKey(lp)) || mine.length * 2 <= lp.edges.length) continue;
+        const c = this.nextColor(order);
+        for (const id of mine) this.ent(id).col = c;
+        fresh.push(lp.edges[0]);
+      }
+      for (const e of this.userEntities()) {
+        if (e.type === 'circle' && !e.aux && e.col == null) { e.col = this.nextColor(order, { x: this.pt(e.c).x, y: this.pt(e.c).y, r: e.r }); fresh.push(e.id); }
+      }
+      return fresh;
     }
 
     /** all simple cycles of exactly n segments (n ≤ 8), as ordered point ids */

@@ -1,4 +1,4 @@
-/* מחוגה — interface: tool rail, inspector, context bar, status, toasts, menus, dialogs, challenge card */
+/* מחוגה — the interface around the drawing: tools, חוגי and what it says, rules bar, details, menus, dialogs, challenge card */
 (function () {
   'use strict';
   const MG = (globalThis.MG = globalThis.MG || {});
@@ -7,17 +7,22 @@
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const f = (v, d) => G.fmt(v, d == null ? 2 : d);
-  const UI = {};
+  const sound = (name, arg) => MG.Sound.play(name, arg);
+  const UI = { esc };
 
+  /** kind: the colour of the tile. Tools of one kind sit together */
   const TOOLS = [
-    { id: 'select', name: 'בחירה', key: 'S', desc: 'לחיצה על קו מאפשרת לקבוע את אורכו. לחיצה על כמה צורות, זו אחר זו, בוחרת אותן ביחד. גוררים נקודות כדי לחקור.' },
-    { id: 'point', name: 'נקודה', key: 'P', desc: 'נקודה בודדת. על קו או על מעגל היא נשארת עליו.' },
-    { id: 'segment', name: 'קטע', key: 'L', desc: 'לוחצים בין שתי נקודות, או גוררים. אפשר לשרשר קטעים ברצף.' },
-    { id: 'polygon', name: 'מצולע', key: 'G', desc: 'קודקוד אחר קודקוד; סוגרים בלחיצה על הקודקוד הראשון.' },
-    { id: 'regular', name: 'משוכלל', key: 'N', desc: 'מצולע משוכלל: מרכז, ואז גודל וסיבוב.' },
-    { id: 'circle', name: 'מעגל', key: 'C', desc: 'מרכז, ואז נקודה שהמעגל עובר דרכה.' },
-    { id: 'measure', name: 'מידה', key: 'D', desc: 'מודדים אורך, מרחק, רדיוס או זווית. מקלידים ערך כדי לנעול.' },
+    { id: 'select', name: 'גרירה', key: 'S', kind: 'hand', desc: 'גוררים נקודה כחולה ורואים מה קורה. לחיצה על קו פותחת שדה לאורך שלו, ולחיצה על כמה צורות בוחרת את כולן ביחד.' },
+    { id: 'segment', name: 'קטע', key: 'L', kind: 'draw', desc: 'לוחצים בהתחלה של הקו ואז בסוף שלו. אפשר להמשיך משם לעוד קו.' },
+    { id: 'polygon', name: 'מצולע', key: 'G', kind: 'draw', desc: 'פינה אחרי פינה, וסוגרים בלחיצה על הפינה הראשונה.' },
+    { id: 'circle', name: 'מעגל', key: 'C', kind: 'draw', desc: 'לוחצים במרכז, ואז במקום שהמעגל יעבור בו.' },
+    { id: 'regular', name: 'משוכלל', key: 'N', kind: 'draw', desc: 'משולש, ריבוע, משושה ועוד: כל הצלעות וכל הזוויות שוות מההתחלה.' },
+    { id: 'point', name: 'נקודה', key: 'P', kind: 'draw', desc: 'נקודה בודדת. על קו או על מעגל היא נשארת עליו.' },
+    { id: 'measure', name: 'מדידה', key: 'D', kind: 'measure', desc: 'אורך, מרחק, רדיוס או זווית. מקלידים מספר אחר, והציור משתנה.' },
+    { id: 'paint', name: 'צביעה', key: 'B', kind: 'paint', desc: 'בוחרים צבע, ולוחצים על צורה או על קו.' },
   ];
+  const COLORS = ['צהוב', 'כתום', 'אדום', 'ורוד', 'סגול', 'כחול', 'טורקיז', 'ירוק'];
+  const SHAPES = { 3: 'משולש', 4: 'ריבוע', 5: 'מחומש', 6: 'משושה', 7: 'משובע', 8: 'מתומן', 9: 'מתושע', 10: 'מעושר' };
 
   const REL_DESC = {
     horizontal: 'הקטע נשאר אופקי, מקביל לציר x.',
@@ -31,7 +36,7 @@
     midpoint: 'הנקודה נשארת בדיוק באמצע הקטע.',
     pointOnLine: 'הנקודה נשארת על הישר.',
     pointOnCircle: 'הנקודה נשארת על המעגל.',
-    fix: 'הצורה נעולה במקומה.',
+    fix: 'נעצנו סיכה, והצורה לא זזה מהמקום.',
     collinear: 'שני הקטעים מונחים על אותו ישר.',
     coincident: 'הנקודות נעשו נקודה אחת וזזות ביחד. מחיקה מפרידה ביניהן, וכל אחת תוכל לזוז לבד.',
   };
@@ -46,18 +51,39 @@
     ['midpoint', 'אמצע', 'נקודה באמצע קטע'],
     ['onCurve', 'על הקו · על המעגל', 'נקודה שנשארת על צורה'],
     ['coincident', 'התלכדות', 'שתי נקודות נעשות אחת. כדי להפריד אותן, לוחצים על הנקודה ומוחקים את ההתלכדות'],
-    ['fix', 'קיבוע', 'נועל צורה במקומה'],
+    ['fix', 'נעיצה', 'סיכה שמחזיקה את הצורה במקום'],
   ];
 
-  const LOGO = '<svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><path class="lg-arc" d="M6.2 22.6a12.4 12.4 0 0 0 19.6 0"/><path class="lg-leg" d="M16 7.6L9.4 27.2M16 7.6l6.6 19.6"/><circle class="lg-hinge" cx="16" cy="5.6" r="2.6"/><circle class="lg-tip" cx="22.6" cy="27.2" r="1.6"/></svg>';
+  /** the head of חוגי and its two legs, small enough for a button */
+  const LOGO = '<svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><path class="lg-leg" d="M13 15.500L7.400 28M19 15.500L23.200 24.800"/><path class="lg-pen" d="M23.200 24.800l1.500 3.300"/><circle class="lg-head" cx="16" cy="10.500" r="8.700"/><g class="lg-eyes"><ellipse cx="12.900" cy="9.800" rx="2.300" ry="2.800"/><ellipse cx="19.100" cy="9.800" rx="2.300" ry="2.800"/></g><g class="lg-pupils"><circle cx="13.300" cy="10.200" r="1.300"/><circle cx="19.500" cy="10.200" r="1.300"/></g><path class="lg-mouth" d="M13.600 14.300q2.400 2 4.800 0"/></svg>';
 
   /* ---------- small helpers ---------- */
 
+  /** new HTML changes only what is different: a button stays the same button (and can be pressed) while numbers run beside it */
   function setHTML(el, html) {
     if (el._html === html) return false;
     el._html = html;
-    el.innerHTML = html;
+    const t = document.createElement('template');
+    t.innerHTML = html;
+    patch(el, t.content);
     return true;
+  }
+  const kin = (a, b) => a.nodeName === b.nodeName && a.id === b.id && (a.nodeType !== 1 || JSON.stringify(a.dataset) === JSON.stringify(b.dataset));
+  function patch(el, to) {
+    const old = [...el.childNodes], now = [...to.childNodes];
+    now.forEach((b, i) => {
+      const a = old[i];
+      if (!a) el.append(b);
+      else if (!kin(a, b)) a.replaceWith(b);
+      else if (a.nodeType !== 1) { if (a.data !== b.data) a.data = b.data; }
+      else {
+        for (const x of [...a.attributes]) if (!b.hasAttribute(x.name)) a.removeAttribute(x.name);
+        for (const x of b.attributes) if (a.getAttribute(x.name) !== x.value) a.setAttribute(x.name, x.value);
+        if (a.nodeName === 'INPUT') a.value = b.getAttribute('value') || '';
+        patch(a, b);
+      }
+    });
+    for (const a of old.slice(now.length)) a.remove();
   }
 
   function join(parts) {
@@ -206,10 +232,10 @@
 
   function conName(c) {
     const A = App();
-    if (c.type === 'dim') return (c.driving ? '' : 'מדידה: ') + A.dimName(c) + ' ' + MG.Render.dimText(A.M, c).replace(/[()]/g, '');
+    if (c.type === 'dim') return (c.driving ? '' : 'מדידה: ') + A.dimName(c) + ' ' + MG.Render.dimText(A.M, c);
     if (c.type === 'coincident') return jointName(c);
     if (c.type === 'pointOnLine' && (A.M.ent(c.l) || {}).axis) return 'על הציר';
-    return A.NAMES[c.type] || 'אילוץ';
+    return A.NAMES[c.type] || 'חוק';
   }
   function conIcon(c) {
     if (c.type === 'dim') return c.kind === 'angle' ? 'angle' : 'measure';
@@ -219,16 +245,16 @@
   function actions(s) {
     const A = App(), M = A.M, out = [];
     const ents = s.L.concat(s.C).filter((e) => !e.axis);
-    if (ents.length && !s.K.length) out.push({ id: 'aux', label: 'קו עזר', icon: 'aux', on: ents.every((e) => e.aux), tip: 'קו עזר: מקווקו, לא נחשב חלק מהצורה' });
     if (s.P.length === 1 && !s.L.length && !s.C.length && !s.K.length) {
       const p = M.pt(s.P[0]);
-      if (p && !p.fixed) out.push({ id: 'trace', label: 'עקבות', icon: 'trace', on: !!p.trace, tip: 'הנקודה משאירה מסלול כשגוררים את השרטוט' });
+      if (p && !p.fixed) out.push({ id: 'trace', label: 'עקבות', icon: 'trace', on: !!p.trace, tip: 'הנקודה מציירת את המסלול שלה כשהיא זזה', named: true });
     }
     const ft = A.fixTarget();
     if (ft) {
       const on = !!A.fixOf(ft);
-      out.push({ id: 'fix', label: on ? 'שחרור' : 'קיבוע', icon: on ? 'unlock' : 'fix', on, tip: on ? 'שחרור הקיבוע' : 'נעילת הצורה במקומה' });
+      out.push({ id: 'fix', label: on ? 'שליפת הסיכה' : 'נעיצה', icon: on ? 'unfix' : 'fix', on, tip: on ? 'הצורה תוכל לזוז שוב' : 'סיכה שמחזיקה את הצורה במקום' });
     }
+    if (ents.length && !s.K.length) out.push({ id: 'aux', label: 'קו עזר', icon: 'aux', on: ents.every((e) => e.aux), tip: 'קו עזר: מקווקו, ולא חלק מהצורה' });
     const deletable = [...A.sel].some((k) => {
       const id = k.slice(2);
       if (k[0] === 'k') return true;
@@ -240,10 +266,10 @@
     return out;
   }
 
-  /* ---------- inspector ---------- */
+  /* ---------- details panel ---------- */
 
-  function head(kicker, title, text) {
-    return `<header class="ip-head"><p class="kicker">${kicker}</p><h2>${title}</h2>${text ? `<p class="ip-text">${text}</p>` : ''}</header>`;
+  function head(title, text) {
+    return `<header class="ip-head"><h2>${title}</h2>${text ? `<p class="ip-text">${text}</p>` : ''}</header>`;
   }
 
   function measHTML(rows) {
@@ -251,33 +277,38 @@
     return `<dl class="meas">${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>`;
   }
 
+  /** how free the sketch is, in words */
+  function freedom() {
+    const A = App(), n = A.A.dof;
+    if (A.M.isEmpty()) return { cls: 'empty', text: 'דף חלק' };
+    if (A.A.bad.size) return { cls: 'bad', text: 'יש כאן סתירה' };
+    if (!n) return { cls: 'full', text: 'הכול נעוץ במקום' };
+    return { cls: 'free', text: n === 1 ? 'עוד דרך אחת לזוז' : `עוד ${n} דרכים לזוז` };
+  }
+  const FREE_TEXT = {
+    empty: 'בחרו כלי וציירו חופשי, בלי לדייק. את הדיוק מוסיפים אחר כך, עם חוקים ומידות.',
+    bad: 'חלק מהחוקים לא מסתדרים ביחד. מחקו אחד מהחוקים של הצורות הכתומות.',
+    full: 'החוקים והמידות קבעו הכול: מקום, גודל וכיוון. כדי שמשהו יזוז, מחקו אחד מהם.',
+    free: 'נקודה כחולה עוד יכולה לזוז, ונקודה כהה כבר קבועה. כל חוק שמוסיפים וכל מספר שנועלים לוקחים לציור לפחות דרך אחת לזוז.',
+  };
+
   function overviewHTML() {
-    const A = App(), M = A.M, an = A.A;
+    const A = App(), M = A.M, fr = freedom();
     const segs = M.userEntities().filter((e) => e.type === 'line').length;
     const circ = M.userEntities().filter((e) => e.type === 'circle').length;
-    const cons = [...M.constraints.values()];
+    const cons = [...M.constraints.values()].filter((c) => !c.quiet);
     const joined = [...M.points.values()].filter((p) => p.joined).length; // points made coincident on purpose
     const rels = cons.filter((c) => c.type !== 'dim').length + joined;
     const dims = cons.filter((c) => c.type === 'dim').length;
-    let title, text;
-    if (M.isEmpty()) { title = 'דף ריק'; text = 'בחרו כלי בסרגל ושרטטו ביד חופשית. את הדיוק מוסיפים אחר כך, עם אילוצים ומידות.'; }
-    else if (an.bad.size) { title = 'יש סתירה'; text = 'חלק מהאילוצים לא מתקיימים יחד. הצורות הכתומות מעורבות; מחקו אחד מהאילוצים שלהן.'; }
-    else if (an.dof === 0) { title = 'מוגדר במלואו'; text = 'כל צורה נקבעה בדיוק: מיקום, גודל וכיוון. שום דבר כבר לא יכול לזוז.'; }
-    else {
-      title = an.dof === 1 ? 'דרגת חופש אחת' : an.dof + ' דרגות חופש';
-      text = 'מה שכחול עוד יכול לזוז; מה ששחור נקבע לגמרי. כל אילוץ או מידה מורידים דרגת חופש, ובאפס הצורה נקבעת.';
-    }
-    const stats = [['קטעים', segs], ['מעגלים', circ], ['אילוצים', rels], ['מידות', dims]];
-    const ch = A.challenge;
-    return head('השרטוט', title, text) +
+    const stats = [['קטעים', segs], ['מעגלים', circ], ['חוקים', rels], ['מידות', dims]];
+    return head(fr.text, FREE_TEXT[fr.cls]) +
       `<div class="stats">${stats.map(([k, v]) => `<div><b>${v}</b><span>${k}</span></div>`).join('')}</div>` +
-      `<section class="ip-sec"><h3>טיפים</h3><ul class="tips">
-        <li>מסמנים כמה צורות, וסרגל האילוצים מופיע לידן.</li>
-        <li>גוררים נקודה כחולה כדי לגלות מה עוד חופשי.</li>
+      `<section class="ip-sec"><h3>כדאי לדעת</h3><ul class="tips">
+        <li>בוחרים כמה צורות, ולידן מופיעים החוקים שאפשר לתת להן.</li>
         <li>לחיצה כפולה על קטע בוחרת את כל הצורה.</li>
-        <li>${touchFirst() ? 'שתי אצבעות: צביטה לזום, גרירה להזזת התצוגה.' : 'גלגלת: זום · גרירה בכפתור ימני או עם רווח: הזזת התצוגה.'}</li>
-      </ul></section>` +
-      (ch ? '' : `<button class="btn wide" data-open="challenges">${I.svg('trophy')}<span>לאתגרים</span></button>`);
+        <li>כשנקודה משאירה עקבות, היא מציירת בזמן שהיא זזה.</li>
+        <li>${touchFirst() ? 'צובטים בשתי אצבעות כדי להתקרב ולהתרחק, וגוררים בשתיהן כדי להזיז את הדף.' : 'הגלגלת מקרבת ומרחיקה. גרירה עם הכפתור הימני, או עם רווח, מזיזה את הדף.'}</li>
+      </ul></section>`;
   }
 
   function relButtons(opts) {
@@ -289,19 +320,19 @@
   }
 
   /** shown when nothing can relate the selected shapes: one is too few, or they are too different */
-  const noRelation = () => (App().sel.size > 1 ? 'אין אילוץ שמתאים לכל הצורות שנבחרו יחד' : 'סמנו עוד צורה כדי לקשר ביניהן');
+  const noRelation = () => (App().sel.size > 1 ? 'אין חוק שמתאים לכל הצורות האלה ביחד' : 'בחרו עוד צורה, ותוכלו לתת לשתיהן חוק');
 
   function geomHTML(s) {
     const A = App();
-    let h = head(A.toolId === 'measure' ? 'מודדים' : 'בחירה', selTitle(s));
+    let h = head(selTitle(s));
     h += `<div id="ip-meas">${measHTML(measures(s))}</div>`;
     if (A.toolId === 'select') {
       const opts = A.relationOptions();
-      h += `<section class="ip-sec"><h3>הוספת אילוץ</h3>${opts.length ? `<div class="rels">${relButtons(opts)}</div>` : `<p class="muted">${noRelation()}.</p>`}</section>`;
+      h += `<section class="ip-sec"><h3>חוקים שאפשר להוסיף</h3>${opts.length ? `<div class="rels">${relButtons(opts)}</div>` : `<p class="muted">${noRelation()}.</p>`}</section>`;
     }
-    const ex = existing(s);
+    const ex = existing(s).filter((c) => !c.quiet);
     if (ex.length) {
-      h += `<section class="ip-sec"><h3>אילוצים ומידות</h3><ul class="cons">${ex.map((c) => `<li data-k="k:${esc(c.id)}">${I.svg(conIcon(c))}<span>${esc(conName(c))}</span><button class="x" data-del="${esc(c.id)}" aria-label="מחיקה" title="מחיקה">${I.svg('close')}</button></li>`).join('')}</ul></section>`;
+      h += `<section class="ip-sec"><h3>החוקים והמידות של הצורה</h3><ul class="cons">${ex.map((c) => `<li data-k="k:${esc(c.id)}">${I.svg(conIcon(c))}<span>${esc(conName(c))}</span><button class="x" data-del="${esc(c.id)}" aria-label="מחיקה" title="מחיקה">${I.svg('close')}</button></li>`).join('')}</ul></section>`;
     }
     const acts = actions(s);
     if (acts.length && A.toolId === 'select') h += `<div class="acts">${actButtons(acts, 'act')}</div>`;
@@ -310,9 +341,9 @@
 
   function dimState(c) {
     const A = App();
-    if (c.driving) return { label: 'נעולה', note: 'המידה נעולה וקובעת את הצורה.' };
-    if (A.implied.has(c.id)) return { label: 'נקבעת', note: 'הערך הזה נקבע על ידי האילוצים, ולכן הוא יכול להיות רק מדידה.' };
-    return { label: 'מדידה', note: 'מדידה בלבד: הערך מתעדכן כשהצורה זזה. הקלידו ערך כדי לנעול.' };
+    if (c.driving) return { label: 'נעול', note: 'המספר נעול, והציור מתאים את עצמו אליו.' };
+    if (A.implied.has(c.id)) return { label: 'קבוע', note: 'את המספר הזה קובעים החוקים של הציור. הוא לא ישתנה, לא משנה איך תגררו.' };
+    return { label: 'מדידה', note: 'המספר משתנה כשהציור זז. הקלידו מספר כדי לנעול אותו.' };
   }
 
   function dimInspHTML(c) {
@@ -321,12 +352,12 @@
     const st = dimState(c), implied = !c.driving && A.implied.has(c.id);
     const unit = c.kind === 'angle' ? '°' : '';
     const circle = c.kind === 'radius' || c.kind === 'diameter';
-    return head('מידה', A.dimName(c), st.note) +
-      `<label class="fld" for="dimIn-insp">ערך</label>
+    return head(A.dimName(c), st.note) +
+      `<label class="fld" for="dimIn-insp">המספר</label>
       <div class="dimrow"><input class="dim-in" id="dimIn-insp" data-cid="${esc(c.id)}" inputmode="decimal" autocomplete="off" spellcheck="false" value="${f(v, 3)}" ${implied ? 'readonly' : ''}><span class="unit">${unit}</span>
       <button class="btn ico" data-dimok title="אישור (Enter)" aria-label="אישור" ${implied ? 'disabled' : ''}>${I.svg('check')}</button></div>
       <div class="seg" role="group" aria-label="סוג המידה">
-        <button data-drive="1" aria-pressed="${!!c.driving}" ${implied ? 'disabled' : ''}>${I.svg('fix')}<span>נעולה</span></button>
+        <button data-drive="1" aria-pressed="${!!c.driving}" ${implied ? 'disabled' : ''}>${I.svg('lock')}<span>נעול</span></button>
         <button data-drive="0" aria-pressed="${!c.driving}">${I.svg('ruler')}<span>מדידה</span></button>
       </div>` +
       (circle ? `<div class="seg" role="group" aria-label="רדיוס או קוטר">
@@ -339,19 +370,13 @@
   function relInspHTML(c) {
     const joint = c.type === 'coincident';
     const text = joint && c.p === 'O' && !c.ent ? 'הנקודה קשורה לראשית הצירים. מחיקה משחררת אותה, והצורה תוכל לזוז.' : REL_DESC[c.type] || '';
-    return head('אילוץ', `${I.svg(conIcon(c))}<span>${conName(c)}</span>`, text) +
-      `<div class="acts">${actButtons([{ id: 'delete', label: joint ? 'מחיקת ההתלכדות' : 'מחיקת האילוץ', icon: 'trash', danger: true }], 'act')}</div>`;
+    return head(`${I.svg(conIcon(c))}<span>${conName(c)}</span>`, text) +
+      `<div class="acts">${actButtons([{ id: 'delete', label: joint ? 'מחיקת ההתלכדות' : 'מחיקת החוק', icon: 'trash', danger: true }], 'act')}</div>`;
   }
 
   function toolHTML() {
-    const A = App(), t = TOOLS.find((x) => x.id === A.toolId);
-    if (!t || t.id === 'select') return null;
-    let h = head('כלי', t.name, t.desc);
-    if (t.id === 'regular') {
-      const n = MG.Tools.tools.regular.n;
-      h += `<label class="fld">מספר צלעות</label><div class="stepper"><button class="btn ico" data-sides="-1" aria-label="פחות צלעות">${I.svg('minus')}</button><b>${n}</b><button class="btn ico" data-sides="1" aria-label="יותר צלעות">${I.svg('plus')}</button></div>`;
-    }
-    return h;
+    const t = TOOLS.find((x) => x.id === App().toolId);
+    return !t || t.id === 'select' ? null : head(t.name, t.desc);
   }
 
   function inspectorHTML() {
@@ -375,7 +400,7 @@
     setHTML(el, inspectorHTML());
   }
 
-  /* ---------- context bar ---------- */
+  /* ---------- the bar beside a selection ---------- */
 
   /** what a typed length would set: every selected segment, or every selected circle */
   function sizeTarget(s) {
@@ -399,7 +424,7 @@
     const vs = ents.map(val), same = vs.every((v) => Math.abs(v - vs[0]) < 5e-4);
     const name = line ? 'אורך' : dia ? 'קוטר' : 'רדיוס';
     const settled = n === 1 && A.sizeSettled(ents[0]);
-    const tip = settled ? `ה${name} נקבע על ידי האילוצים והמידות האחרות` : n > 1 ? `קביעת אותו ${name} לכל הצורות שנבחרו` : `קביעת ${name}: מקלידים מספר ומאשרים`;
+    const tip = settled ? `את ה${name} כבר קובעים החוקים והמידות האחרות` : n > 1 ? `אותו ${name} לכל הצורות שבחרתם` : `מקלידים ${name} ומאשרים`;
     return `<span class="cb-size" title="${esc(tip)}"><label class="cb-lbl" for="sizeIn">${name}</label>` +
       `<input class="dim-in size-in" id="sizeIn" data-size="${ents.map((e) => esc(e.id)).join(' ')}" data-dia="${dia ? 1 : 0}" inputmode="decimal" autocomplete="off" spellcheck="false" value="${same ? f(vs[0], 3) : ''}" placeholder="${n > 1 ? 'לכולם' : ''}" aria-label="${esc(tip)}" ${settled ? 'readonly' : ''}>` +
       (settled ? '' : `<button class="cb ico" data-sizeok title="אישור (Enter)" aria-label="אישור">${I.svg('check')}</button>`) +
@@ -413,7 +438,7 @@
       const c = s.K[0];
       if (c.type === 'dim') return dimCtxHTML(c);
       if (A.toolId !== 'select') return '';
-      const del = c.type === 'coincident' ? 'מחיקת ההתלכדות' : 'מחיקת האילוץ';
+      const del = c.type === 'coincident' ? 'מחיקת ההתלכדות' : 'מחיקת החוק';
       return `<span class="cb-name">${I.svg(conIcon(c))}<span>${conName(c)}</span></span><span class="cb-sep"></span>` +
         `<button class="cb ico danger" data-act="delete" title="${del}" aria-label="${del}">${I.svg('trash')}</button>`;
     }
@@ -421,12 +446,12 @@
     const opts = A.relationOptions(), acts = actions(s);
     const joint = A.sel.size === 1 && s.P.length ? A.M.joint(s.P[0]) : null;
     let h = sizeHTML(s);
-    if (joint) h += `<button class="cb" data-del="${esc(joint.id)}" title="${joint.p === 'O' ? 'שחרור הצורה מראשית הצירים' : 'הפרדת הנקודות, כך שכל אחת תוכל לזוז לבד'}">${I.svg('unlink')}<span>מחיקת ההתלכדות</span></button>`;
+    if (joint) h += `<button class="cb" data-del="${esc(joint.id)}" title="${joint.p === 'O' ? 'הצורה תשתחרר מראשית הצירים' : 'הנקודות ייפרדו, וכל אחת תוכל לזוז לבד'}">${I.svg('unlink')}<span>מחיקת התלכדות</span></button>`;
     else h += opts.length
       ? opts.map((o) => `<button class="cb" data-rel="${o.id}" title="${o.label}${o.key ? ' (' + o.key + ')' : ''}">${I.svg(o.icon)}<span>${o.label}</span></button>`).join('')
       : `<span class="cb-note">${noRelation()}</span>`;
     if (acts.length) {
-      h += '<span class="cb-sep"></span>' + acts.map((a) => `<button class="cb ico${a.on ? ' on' : ''}${a.danger ? ' danger' : ''}" data-act="${a.id}" title="${esc(a.tip || a.label)}" aria-label="${esc(a.label)}" aria-pressed="${a.danger ? 'false' : !!a.on}">${I.svg(a.icon)}</button>`).join('');
+      h += '<span class="cb-sep"></span>' + acts.map((a) => `<button class="cb${a.named ? '' : ' ico'}${a.on ? ' on' : ''}${a.danger ? ' danger' : ''}" data-act="${a.id}" title="${esc(a.tip || a.label)}" aria-label="${esc(a.label)}" aria-pressed="${a.danger ? 'false' : !!a.on}">${I.svg(a.icon)}${a.named ? `<span>${a.label}</span>` : ''}</button>`).join('');
     }
     return h;
   }
@@ -438,8 +463,8 @@
     const unit = c.kind === 'angle' ? '°' : '';
     const pre = c.kind === 'radius' ? 'R' : c.kind === 'diameter' ? 'Ø' : '';
     const circle = c.kind === 'radius' || c.kind === 'diameter';
-    return `<button class="cb lock${c.driving ? ' on' : ''}" data-drive="${c.driving ? 0 : 1}" title="${esc(st.note)}" ${implied ? 'disabled' : ''}>${I.svg(c.driving ? 'fix' : 'ruler')}<span>${st.label}</span></button>` +
-      `<span class="cb-dim">${pre ? `<b>${pre}</b>` : ''}<input class="dim-in" id="dimIn-ctx" data-cid="${esc(c.id)}" inputmode="decimal" autocomplete="off" spellcheck="false" value="${f(v, 3)}" aria-label="ערך המידה" ${implied ? 'readonly' : ''}>${unit ? `<span class="unit">${unit}</span>` : ''}</span>` +
+    return `<button class="cb lock${c.driving ? ' on' : implied ? ' never' : ''}" data-drive="${c.driving ? 0 : 1}" title="${esc(st.note)}" ${implied ? 'disabled' : ''}>${I.svg(c.driving ? 'lock' : implied ? 'star' : 'ruler')}<span>${st.label}</span></button>` +
+      `<span class="cb-dim">${pre ? `<b>${pre}</b>` : ''}<input class="dim-in" id="dimIn-ctx" data-cid="${esc(c.id)}" inputmode="decimal" autocomplete="off" spellcheck="false" value="${f(v, 3)}" aria-label="המספר" ${implied ? 'readonly' : ''}>${unit ? `<span class="unit">${unit}</span>` : ''}</span>` +
       (implied ? '' : `<button class="cb ico" data-dimok title="אישור (Enter)" aria-label="אישור">${I.svg('check')}</button>`) +
       (circle ? `<button class="cb ico" data-rk="${c.kind === 'radius' ? 'diameter' : 'radius'}" title="${c.kind === 'radius' ? 'להציג כקוטר' : 'להציג כרדיוס'}" aria-label="${c.kind === 'radius' ? 'להציג כקוטר' : 'להציג כרדיוס'}"><b>${c.kind === 'radius' ? 'Ø' : 'R'}</b></button>` : '') +
       `<span class="cb-sep"></span><button class="cb ico danger" data-act="delete" title="מחיקת המידה" aria-label="מחיקת המידה">${I.svg('trash')}</button>`;
@@ -457,7 +482,8 @@
   function selBox() {
     const A = App(), M = A.M, R = MG.Render;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    const grow = (q) => { x0 = Math.min(x0, q.x); y0 = Math.min(y0, q.y); x1 = Math.max(x1, q.x); y1 = Math.max(y1, q.y); };
+    const grow = (q, r) => { x0 = Math.min(x0, q.x - (r || 0)); y0 = Math.min(y0, q.y - (r || 0)); x1 = Math.max(x1, q.x + (r || 0)); y1 = Math.max(y1, q.y + (r || 0)); };
+    const STICKER = 12;
     for (const k of A.sel) {
       const id = k.slice(2);
       if (k[0] === 'p') { const p = M.pt(id); if (p) grow(R.toS(p)); }
@@ -466,25 +492,19 @@
         if (!e) continue;
         if (e.axis) { if (A.lastClick) grow(A.lastClick); }
         else if (e.type === 'line') { grow(R.toS(M.pt(e.p1))); grow(R.toS(M.pt(e.p2))); }
-        else {
-          const o = R.toS(M.pt(e.c)), r = e.r * A.view.s;
-          grow({ x: o.x - r, y: o.y - r });
-          grow({ x: o.x + r, y: o.y + r });
-        }
+        else grow(R.toS(M.pt(e.c)), e.r * A.view.s);
       } else {
         const rc = R.hits.dims.get(id);
         if (rc) { grow({ x: rc.x, y: rc.y }); grow({ x: rc.x + rc.w, y: rc.y + rc.h }); }
         else {
           const b = R.hits.badges.find((x) => x.cid === id);
-          if (b) { grow({ x: b.x - 9, y: b.y - 9 }); grow({ x: b.x + 9, y: b.y + 9 }); }
+          if (b) grow(b, STICKER);
         }
       }
     }
-    // keep the icons of the selected shapes in the clear
+    // keep the stickers of the selected shapes in the clear
     const joints = new Set(A.selJoints().map((c) => c.id));
-    for (const q of R.hits.badges) {
-      if (A.sel.has(q.host) || joints.has(q.cid)) { grow({ x: q.x - 9, y: q.y - 9 }); grow({ x: q.x + 9, y: q.y + 9 }); }
-    }
+    for (const q of R.hits.badges) if (A.sel.has(q.host) || joints.has(q.cid)) grow(q, STICKER);
     return isFinite(x0) ? { x0, y0, x1, y1 } : null;
   }
 
@@ -493,110 +513,281 @@
     if (!el || el.hidden) return;
     const A = App(), V = A.view, b = selBox();
     if (!b) { el.style.visibility = 'hidden'; return; }
-    const w = el.offsetWidth, h = el.offsetHeight, gap = 14, pad = 8;
-    const cx = (b.x0 + b.x1) / 2;
-    // a dimension's editor goes on the far side of its label, away from the shape
+    const w = el.offsetWidth, h = el.offsetHeight, gap = 16, pad = 8, cx = (b.x0 + b.x1) / 2;
+    // a measurement's editor goes on the far side of its number, away from the shape
     const s = A.selParts();
     let below = false;
     if (A.sel.size === 1 && s.K.length === 1 && s.K[0].type === 'dim') {
       const an = MG.Render.toS(A.M.dimAnchor(s.K[0]));
       below = (b.y0 + b.y1) / 2 >= an.y;
     }
-    let top = below ? b.y1 + gap : b.y0 - gap - h;
-    if (below && top + h > V.H - pad) top = b.y0 - gap - h;
-    else if (!below && top < pad) top = b.y1 + gap;
-    top = Math.max(pad, Math.min(V.H - h - pad, top));
-    const left = Math.max(pad, Math.min(V.W - w - pad, cx - w / 2));
-    // keep clear of the status chip in the corner
-    const st = $('status');
-    if (st && st.offsetWidth && left < st.offsetLeft + st.offsetWidth + 6 && left + w > st.offsetLeft - 6) {
-      const sb = st.offsetTop + st.offsetHeight + 6;
-      if (top < sb && top + h > st.offsetTop - 6) top = sb;
+    // the bar goes where it covers least: first of all not the chosen shapes, and then not the card, the chip and the buttons
+    const o = $('stage').getBoundingClientRect(), things = [];
+    for (const q of document.querySelectorAll('#status, #chal, #find, .playbar, .say, .viewbar')) {
+      const r = q.getBoundingClientRect();
+      if (r.width) things.push({ x0: r.left - o.left - 6, y0: r.top - o.top - 6, x1: r.right - o.left + 6, y1: r.bottom - o.top + 6 });
     }
-    el.style.left = Math.round(left) + 'px';
-    el.style.top = Math.round(top) + 'px';
+    const over = (r, x, y) => Math.max(0, Math.min(r.x1, x + w) - Math.max(r.x0, x)) * Math.max(0, Math.min(r.y1, y + h) - Math.max(r.y0, y));
+    const shape = { x0: b.x0 - 6, y0: b.y0 - 6, x1: b.x1 + 6, y1: b.y1 + 6 };
+    const tops = [b.y0 - gap - h, b.y1 + gap], lefts = [cx - w / 2];
+    if (below) tops.reverse();
+    for (const r of things) {
+      tops.push(r.y1, r.y0 - h);
+      lefts.push(r.x0 - w, r.x1);
+    }
+    let best = null;
+    tops.forEach((t, i) => lefts.forEach((l, j) => {
+      const y = Math.max(pad, Math.min(V.H - h - pad, t)), x = Math.max(pad, Math.min(V.W - w - pad, l)), id = i + ':' + j;
+      const far = Math.max(0, b.y0 - gap - y - h, y - b.y1 - gap) + Math.max(0, Math.abs(x + w / 2 - cx) - w / 4);
+      const cost = 4 * over(shape, x, y) + things.reduce((n, r) => n + 2 * over(r, x, y), 0) + 40 * far + (i ? 900 : 0) - (el._spot === id ? 1500 : 0);
+      if (!best || cost < best.cost) best = { cost, x, y, id };
+    }));
+    el._spot = best.id;
+    el.style.left = Math.round(best.x) + 'px';
+    el.style.top = Math.round(best.y) + 'px';
     el.style.visibility = 'visible';
   };
 
-  /* ---------- status, hint, rail, header ---------- */
+  /* ---------- חוגי and its speech bubble ---------- */
 
-  function renderStatus() {
-    const A = App(), M = A.M, an = A.A, el = $('status');
-    let cls, text, tip;
-    if (M.isEmpty()) { cls = 'empty'; text = 'דף ריק'; tip = 'עוד לא שורטט כלום'; }
-    else if (an.bad.size) { cls = 'bad'; text = 'יש סתירה'; tip = 'חלק מהאילוצים לא מתקיימים יחד'; }
-    else if (an.dof === 0) { cls = 'full'; text = 'מוגדר במלואו'; tip = 'שום דבר כבר לא יכול לזוז'; }
-    else { cls = 'free'; text = an.dof === 1 ? 'עוד דרגת חופש אחת' : `עוד ${an.dof} דרגות חופש`; tip = 'כל אילוץ או מידה מורידים דרגת חופש'; }
-    setHTML(el, `${cls === 'full' ? I.svg('check') : '<i class="dot"></i>'}<span>${text}</span>`);
-    el.className = 'status ' + cls;
-    el.title = tip;
-  }
+  let face = null, said = [], sayTimer = 0;
+  const MOOD = { ok: 'happy', wow: 'happy', idea: 'smile', info: 'smile', warn: 'oops' };
+  const life = (n) => 2800 + n * 55;
 
   UI.setHint = function (text) {
     const el = $('hint');
-    const t = el.querySelector('.txt');
     text = String(text || '').replace(/ · /g, '\u00a0· '); // a wrapped line never starts with the separator
-    if (t.textContent !== text) t.textContent = text;
-    const sides = $('sides');
-    const on = App().toolId === 'regular';
-    sides.hidden = !on;
-    if (on) sides.querySelector('b').textContent = MG.Tools.tools.regular.n;
-    el.hidden = !text && !on;
+    if (el.textContent !== text) el.textContent = text;
+    renderOpts();
   };
+
+  function renderSpeech() {
+    const b = $('bubble'), on = said.length > 0;
+    setHTML($('toasts'), said.map((x) => `<p>${esc(x.msg)}</p>`).join(''));
+    $('hint').hidden = on;
+    b.className = 'bubble' + (on ? ' on ' + said[said.length - 1].kind : '');
+  }
+  function hush() {
+    clearTimeout(sayTimer);
+    if (!said.length) return;
+    said = [];
+    renderSpeech();
+  }
+  UI.hush = hush;
+
+  /** חוגי says something for a while, instead of the hint about the tool */
+  UI.toast = function (msg, kind) {
+    kind = kind || 'info';
+    const now = performance.now();
+    said = said.filter((x) => now - x.at < 700 && x.msg !== msg); // things that happen together are said together
+    said.push({ msg, kind, at: now });
+    const b = $('bubble');
+    renderSpeech();
+    b.classList.remove('pop');
+    void b.offsetWidth; // the animation starts over
+    b.classList.add('pop');
+    const ms = life(said.reduce((n, x) => n + x.msg.length, 0)) * (kind === 'idea' || kind === 'wow' ? 1.6 : 1);
+    if (kind === 'warn') sound('oops');
+    if (face) { face.feel(MOOD[kind] || 'smile', ms); if (kind !== 'info') face.hop(); }
+    clearTimeout(sayTimer);
+    sayTimer = setTimeout(hush, ms);
+  };
+
+  /** a goal has been reached */
+  UI.cheer = function () { if (face) { face.feel('happy', 1800); face.hop(); } };
+
+  UI.repaint = function () {
+    if (face) { face.o.hat = App().hat; face.wake(); }
+    MG.Pages.repaint();
+  };
+
+  const IDEAS = [
+    'ציירו פרצוף מצחיק, ואז לחצו על «תנועה». מה קורה לו?',
+    'הדליקו את המראות, בחרו 6, וציירו משולש אחד קטן.',
+    'ציירו מעגל, ואז עוד מעגל שהמרכז שלו על השפה של הראשון. ומה עם עוד אחד?',
+    'תנו לנקודה «עקבות», ותנו לה לצייר לבד עם «תנועה».',
+    'ציירו מגן דוד משני משולשים משוכללים.',
+    'ציירו משושה, וחברו את המרכז לכל הפינות. איזה משולשים יצאו?',
+    'ציירו בית, ונסו לגרום לו לעמוד ישר גם כשגוררים אותו.',
+    'ציירו משולש שכל הצלעות שלו נעולות. למה הוא לא מתעקם כשגוררים?',
+  ];
+  let ideaAt = 0;
+  /** a tap on חוגי: a hint for the challenge, a tip about the machine, or something to look for in the free drawing */
+  function ask() {
+    const A = App(), ch = A.challenge, m = A.machine;
+    if (face) face.hop();
+    sound('hop');
+    if (ch) { UI.toast('רמז: ' + ch.def.hint, 'idea'); return; }
+    if (m) { UI.toast(m.def.tip || m.def.more, 'idea'); return; }
+    const hidden = MG.Cards.list.filter((c) => c.find && !A.album[c.id]);
+    const i = ideaAt++, idea = IDEAS[(i >> 1) % IDEAS.length];
+    UI.toast(i % 2 || !hidden.length ? 'רעיון: ' + idea : 'מסתתר פה גילוי! ' + hidden[(i >> 1) % hidden.length].hint, 'idea');
+  }
+
+  /** what the tool in hand can be set to: a colour, or a number of sides */
+  function renderOpts() {
+    const A = App(), el = $('opts');
+    let h = '';
+    if (A.toolId === 'regular') {
+      const n = MG.Tools.tools.regular.n;
+      h = `<button class="sb" data-sides="-1" aria-label="פחות צלעות" ${n <= 3 ? 'disabled' : ''}>${I.svg('minus')}</button><span class="sn"><b>${n}</b> ${SHAPES[n] ? SHAPES[n] : 'צלעות'}</span><button class="sb" data-sides="1" aria-label="יותר צלעות" ${n >= 12 ? 'disabled' : ''}>${I.svg('plus')}</button>`;
+    } else if (A.toolId === 'paint') {
+      h = COLORS.map((name, i) => `<button class="dab" data-brush="${i}" style="--f:var(--s${i});--l:var(--k${i})" aria-label="${name}" title="${name}" aria-pressed="${A.brush === i}"></button>`).join('') +
+        `<button class="dab clear" data-brush="-1" aria-label="ניקוי צבע" title="ניקוי צבע" aria-pressed="${A.brush < 0}">${I.svg('eraser')}</button>`;
+    }
+    setHTML(el, h);
+    el.className = 'opts ' + A.toolId;
+    el.hidden = !h;
+  }
 
   UI.stepSides = function (d) {
     const t = MG.Tools.tools.regular;
     t.n = Math.max(3, Math.min(12, t.n + d));
-    App().refreshHint();
-    renderInspector();
+    sound('place', t.n - 3);
+    renderOpts();
     App().render();
   };
+
+  /** a theorem was found while drawing: show its card for a while */
+  let findTimer = 0;
+  UI.found = function (card) {
+    const el = $('find');
+    setHTML(el, `<button class="f-x" data-f-x aria-label="סגירה">${I.svg('close')}</button>
+      <div class="f-pic"><canvas></canvas></div>
+      <div class="f-txt"><p class="f-new">${I.svg('star')}גילוי חדש!</p><h2>${esc(card.title)}</h2><p>${esc(card.text)}</p>
+      <button class="btn sm" data-f-open="${card.id}">${I.svg('album')}<span>לאלבום</span></button></div>`);
+    el.hidden = false;
+    MG.Pages.picture(el.querySelector('canvas'), card);
+    const r = el.getBoundingClientRect();
+    MG.Fx.burst(r.left + r.width / 2, r.top + 50, 26, 1.1);
+    UI.cheer();
+    clearTimeout(findTimer);
+    findTimer = setTimeout(() => { el.hidden = true; }, 14000);
+  };
+
+  /* ---------- status, tools, header ---------- */
+
+  function renderStatus() {
+    const el = $('status'), fr = freedom(), ic = { full: 'fix', empty: 'pencil', bad: 'info' }[fr.cls];
+    setHTML(el, `${ic ? I.svg(ic) : '<i class="ball"></i>'}<span>${fr.text}</span>`);
+    el.className = 'status ' + fr.cls;
+    el.title = FREE_TEXT[fr.cls];
+  }
 
   function renderRail() {
     const id = App().toolId;
     for (const b of document.querySelectorAll('#rail [data-tool]')) b.setAttribute('aria-pressed', String(b.dataset.tool === id));
   }
 
-  function renderHeader() {
-    const A = App();
-    $('bUndo').disabled = !A.canUndo();
-    $('bRedo').disabled = !A.canRedo();
+  /** the rays of a kaleidoscope with n parts */
+  function rays(n) {
+    let d = '';
+    for (let i = 0; i < n; i++) { const a = (i / n) * G.TAU - Math.PI / 2; d += `M12 12L${(12 + 9 * Math.cos(a)).toFixed(2)} ${(12 + 9 * Math.sin(a)).toFixed(2)}`; }
+    return `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="${n === 2 ? 'M12 3v18' : d}"/></svg>`;
   }
 
-  /* ---------- challenge card ---------- */
+  function renderHeader() {
+    const A = App(), on = !!A.motion, snd = A.prefs.sound;
+    $('bUndo').disabled = !A.canUndo();
+    $('bRedo').disabled = !A.canRedo();
+    const p = $('bPlay'), m = $('bMirror'), s = $('bSound');
+    setHTML(p, `${I.svg(on ? 'pause' : 'play')}<span>${on ? 'עצירה' : 'תנועה'}</span>`);
+    p.setAttribute('aria-pressed', String(on));
+    p.title = on ? 'עצירה (M)' : 'הציור זז לבד, והחוקים נשמרים (M)';
+    setHTML(m, A.mirror ? `${rays(A.mirror)}<b>${A.mirror}</b>` : I.svg('mirrors'));
+    m.classList.toggle('on', !!A.mirror);
+    m.title = 'מראות: כל מה שמציירים חוזר מסביב';
+    m.setAttribute('aria-label', A.mirror ? `מראות: ${A.mirror} חלקים` : 'מראות');
+    setHTML(s, I.svg(snd ? 'soundOn' : 'soundOff'));
+    s.setAttribute('aria-pressed', String(snd));
+    s.title = snd ? 'השתקה' : 'הפעלת צלילים';
+    s.setAttribute('aria-label', 'צלילים');
+  }
 
-  /** docked in the side panel when it is open beside the canvas, floating otherwise */
-  function renderChallenge() {
-    const A = App(), ch = A.challenge;
-    const docked = document.body.classList.contains('insp-open') && wide();
-    const el = docked ? $('insp-chal') : $('chal'), other = docked ? $('chal') : $('insp-chal');
+  function toggleSound() {
+    const A = App();
+    A.prefs.sound = MG.Sound.enabled = !A.prefs.sound;
+    sound('goal');
+    A.save();
+    renderHeader();
+  }
+
+  /* ---------- the card of a challenge or a machine ---------- */
+
+  const docked = () => document.body.classList.contains('insp-open') && wide();
+  UI.docked = docked;
+
+  function guessHTML(ch) {
+    const g = ch.def.guess;
+    if (!g) return '';
+    if (ch.st.guess == null) return `<div class="guess"><p>${esc(g.q)}</p>${g.options.map((o, i) => `<button data-guess="${i}">${esc(o)}</button>`).join('')}</div>`;
+    return `<p class="guessed"><span>${esc(g.q)}</span><b>הניחוש שלכם: ${esc(g.options[ch.st.guess])}</b></p>`;
+  }
+
+  function challengeHTML(ch) {
+    const d = ch.def, res = ch.results || [], done = res.filter(Boolean).length, all = res.length > 0 && done === res.length;
+    let h = cardTop(d.icon, d.title, ch.collapsed, `<span class="ch-count${all ? ' ok' : ''}">${done}/${d.goals.length}</span>`);
+    if (ch.collapsed) return h;
+    h += `<div class="ch-body"><p class="ch-brief">${esc(d.brief)}</p>${guessHTML(ch)}`;
+    if (d.guess && ch.st.guess == null) return h + '</div>'; // first the question, and only then what to do
+    h += `
+      <ul class="goals">${d.goals.map((g, i) => `<li class="${res[i] ? 'ok' : ''}">${I.svg('star', 'gi')}<span>${esc(g)}</span></li>`).join('')}</ul>
+      ${ch.readout ? `<p class="readout">${esc(ch.readout)}</p>` : ''}
+      ${ch.hint ? `<p class="ch-hint">${esc(d.hint)}</p>` : ''}
+      <div class="ch-foot">
+        ${all ? `<button class="btn sm primary" data-ch-next><span>לאתגר הבא</span>${I.svg('next')}</button>` : `<button class="btn sm" data-ch-hint aria-expanded="${!!ch.hint}">${I.svg('bulb')}<span>${ch.hint ? 'בלי הרמז' : 'רמז'}</span></button>`}
+        <button class="btn sm plain" data-ch-again>${I.svg('restart')}<span>מהתחלה</span></button>
+      </div></div>`;
+    return h;
+  }
+
+  function machineHTML(m) {
+    const d = m.def, wonder = m.kind === 'wonder';
+    let h = cardTop(wonder ? 'box' : 'album', d.title, m.collapsed, '');
+    if (m.collapsed) return h;
+    return h + `<div class="ch-body"><p class="ch-brief">${esc(d.text)}</p><p class="ch-hint">${esc(wonder ? d.tip : d.more)}</p>
+      <div class="ch-foot">
+        ${d.shuffle ? `<button class="btn sm primary" data-shuffle>${I.svg('dice')}<span>הפתעה</span></button>` : ''}
+        <button class="btn sm" data-page="${wonder ? 'wonders' : 'album'}">${I.svg(wonder ? 'box' : 'album')}<span>${wonder ? 'לתיבת הפלאות' : 'לאלבום'}</span></button>
+      </div></div>`;
+  }
+
+  function cardTop(icon, title, folded, extra) {
+    return `<div class="ch-top"><button class="ch-toggle" data-ch-toggle aria-expanded="${!folded}">${I.svg(icon, 'ch-ic')}<span class="ch-name">${esc(title)}</span>${extra}${I.svg('chevDown', 'chev')}</button>
+      <button class="ch-x" data-ch-exit aria-label="לציור החופשי שלי" title="לציור החופשי שלי">${I.svg('close')}</button></div>`;
+  }
+
+  /** where the open card ends, when it lies over the drawing */
+  UI.cardEnd = function () { const c = $('chal'); return c.hidden ? 0 : c.offsetTop + c.offsetHeight; };
+
+  /** docked in the details panel when it is open beside the canvas, floating otherwise */
+  function renderCard() {
+    const A = App(), on = A.challenge || A.machine, dock = docked();
+    const el = dock ? $('insp-chal') : $('chal'), other = dock ? $('chal') : $('insp-chal');
     other.hidden = true;
     setHTML(other, '');
-    document.body.classList.toggle('chal-float', !!ch && !docked);
-    document.body.classList.toggle('chal-open', !!ch && !docked && !ch.collapsed);
-    if (!ch) { el.hidden = true; setHTML(el, ''); return; }
-    el.hidden = false;
-    const d = ch.def, res = ch.results || [];
-    const done = res.filter(Boolean).length, all = res.length > 0 && done === res.length;
-    const dots = [1, 2, 3].map((i) => `<i class="${i <= d.level ? 'on' : ''}"></i>`).join('');
-    let h = `<div class="ch-top">
-      <button class="ch-toggle" data-ch-toggle aria-expanded="${!ch.collapsed}">${I.svg('trophy')}<span class="ch-name">${esc(d.title)}</span><span class="ch-count${all ? ' ok' : ''}">${done}/${d.goals.length}</span>${I.svg('chevDown', 'chev')}</button>
-      <button class="ch-x" data-ch-exit aria-label="יציאה מהאתגר" title="יציאה מהאתגר">${I.svg('close')}</button></div>`;
-    if (!ch.collapsed) {
-      h += `<div class="ch-body">
-        <p class="ch-meta"><span class="lvl" aria-label="רמה ${d.level}">${dots}</span>${esc(d.concept)}</p>
-        <p class="ch-brief">${esc(d.brief)}</p>
-        <ul class="goals">${d.goals.map((g, i) => `<li class="${res[i] ? 'ok' : ''}">${I.svg(res[i] ? 'check' : 'close', 'gi')}<span>${esc(g)}</span></li>`).join('')}</ul>
-        ${ch.readout ? `<p class="readout">${esc(ch.readout)}</p>` : ''}
-        ${all ? `<p class="ch-done">${I.svg('check')}<span>האתגר הושלם!</span></p>` : ''}
-        <div class="ch-foot">
-          <button class="btn sm" data-ch-hint aria-expanded="${!!ch.hint}">${I.svg('bulb')}<span>${ch.hint ? 'הסתרת הרמז' : 'רמז'}</span></button>
-          ${all ? `<button class="btn sm primary" data-ch-next><span>לאתגר הבא</span>${I.svg('next')}</button>` : ''}
-        </div>
-        ${ch.hint ? `<p class="ch-hint">${esc(d.hint)}</p>` : ''}
-      </div>`;
-    }
-    setHTML(el, h);
+    document.body.classList.toggle('chal-float', !!on && !dock);
+    document.body.classList.toggle('chal-open', !!on && !dock && !on.collapsed);
+    el.hidden = !on;
+    el.dataset.world = A.challenge ? A.challenge.def.world : 'machines';
+    setHTML(el, !on ? '' : A.challenge ? challengeHTML(on) : machineHTML(on));
+  }
+
+  function onCard(e) {
+    const A = App(), on = A.challenge || A.machine, b = e.target.closest('button');
+    if (!b || !on) return;
+    const d = b.dataset;
+    if ('chToggle' in d) on.collapsed = !on.collapsed;
+    else if ('chHint' in d) on.hint = !on.hint;
+    else if (d.guess) { A.guess(+d.guess); return; }
+    else if ('chExit' in d) { A.openFree(); return; }
+    else if ('chNext' in d) { A.startChallenge(A.nextChallenge()); return; }
+    else if ('chAgain' in d) { A.restart(); return; }
+    else if ('shuffle' in d) { A.shuffle(); return; }
+    else if (d.page) { MG.Pages.open(d.page); return; }
+    A.save();
+    renderCard();
+    A.reframe();
   }
 
   /* ---------- update ---------- */
@@ -608,18 +799,19 @@
     renderStatus();
     renderInspector();
     renderContext();
-    renderChallenge();
+    renderCard();
+    renderOpts();
     UI.placeContext();
   };
 
-  /** cheap refresh while dragging */
+  /** cheap refresh while something moves */
   UI.live = function () {
     const A = App();
     const m = $('ip-meas');
     if (m && A.sel.size) setHTML(m, measHTML(measures(A.selParts())));
     const el = $('ctx');
     if (!el.hidden && !editing(el)) setHTML(el, ctxHTML() || el._html);
-    renderChallenge();
+    renderCard();
   };
 
   UI.focusDim = function (cid, focus) {
@@ -632,30 +824,6 @@
     inp.select();
   };
 
-  /* ---------- toasts ---------- */
-
-  UI.toast = function (msg, kind) {
-    const box = $('toasts');
-    kind = kind || 'info';
-    const last = box.lastElementChild;
-    if (last && last._msg === msg) { clearTimeout(last._t); last._t = setTimeout(() => dismiss(last), life(msg)); return; }
-    const t = document.createElement('div');
-    t.className = 'toast ' + kind;
-    t._msg = msg;
-    t.innerHTML = I.svg(kind === 'ok' ? 'check' : kind === 'warn' ? 'info' : 'bulb') + '<span></span>';
-    t.querySelector('span').textContent = msg;
-    t.addEventListener('click', () => dismiss(t));
-    box.appendChild(t);
-    while (box.children.length > 3) box.firstElementChild.remove();
-    t._t = setTimeout(() => dismiss(t), life(msg));
-  };
-  const life = (msg) => 2600 + msg.length * 45;
-  function dismiss(t) {
-    if (!t.isConnected || t.classList.contains('out')) return;
-    t.classList.add('out');
-    setTimeout(() => t.remove(), 260);
-  }
-
   /* ---------- menus ---------- */
 
   let menuFor = null;
@@ -667,13 +835,14 @@
     if (menuFor) menuFor.setAttribute('aria-expanded', 'false');
     menuFor = null;
   };
-  function openMenu(anchor, items, onPick) {
+  function openMenu(anchor, items, onPick, cls) {
     const m = $('menu');
     if (!m.hidden && menuFor === anchor) { UI.closeMenu(); return; }
+    m.className = 'menu ' + (cls || '');
     m.innerHTML = items.map((it) => {
       if (it === '-') return '<hr>';
-      const chk = it.check == null ? '' : `<span class="mchk" aria-hidden="true">${it.check ? I.svg('check') : ''}</span>`;
-      return `<button role="${it.check == null ? 'menuitem' : 'menuitemcheckbox'}" data-mi="${it.id}" ${it.check == null ? '' : `aria-checked="${!!it.check}"`}>${chk}${it.icon ? I.svg(it.icon) : ''}<span>${it.label}</span>${it.kbd ? `<kbd>${it.kbd}</kbd>` : ''}</button>`;
+      const chk = it.check == null || cls ? '' : `<span class="mchk" aria-hidden="true">${it.check ? I.svg('check') : ''}</span>`;
+      return `<button role="${it.check == null ? 'menuitem' : 'menuitemcheckbox'}" data-mi="${it.id}" ${it.check == null ? '' : `aria-checked="${!!it.check}"`} ${it.tip ? `aria-label="${it.tip}" title="${it.tip}"` : ''}>${chk}${it.svg || (it.icon ? I.svg(it.icon) : '')}<span>${it.label}</span>${it.kbd ? `<kbd>${it.kbd}</kbd>` : ''}</button>`;
     }).join('');
     m.onclick = (e) => {
       const b = e.target.closest('[data-mi]');
@@ -686,7 +855,7 @@
     let left = r.right - mw;
     if (left < 8) left = Math.min(r.left, window.innerWidth - mw - 8);
     let top = r.bottom + 6;
-    if (top + mh > window.innerHeight - 8) top = Math.max(8, r.top - mh - 6);
+    if (top + mh > window.innerHeight - 8) top = Math.max(8, r.top - mh - 8);
     m.style.left = Math.max(8, left) + 'px';
     m.style.top = top + 'px';
     if (menuFor) menuFor.setAttribute('aria-expanded', 'false');
@@ -697,35 +866,32 @@
   }
 
   function fileMenu(anchor) {
-    const A = App();
-    const items = [
-      { id: 'new', label: 'דף חדש', icon: 'fileNew' },
-      { id: 'open', label: 'פתיחת קובץ…', icon: 'open', kbd: 'Ctrl+O' },
-    ];
-    if (A.canSave()) items.push({ id: 'save', label: 'שמירה כקובץ', icon: 'save', kbd: 'Ctrl+S' }, { id: 'png', label: 'ייצוא כתמונה', icon: 'image' });
-    items.push('-', { id: 'sample', label: 'שרטוט לדוגמה', icon: 'bulb' });
-    if (A.traces.size) items.push({ id: 'traces', label: 'ניקוי העקבות', icon: 'trace' });
-    openMenu(anchor, items, (id) => {
-      if (id === 'new') A.newSketch();
-      else if (id === 'open') UI.openFilePicker();
-      else if (id === 'save') A.saveJSON();
-      else if (id === 'png') A.exportPNG();
-      else if (id === 'sample') A.loadSample();
-      else if (id === 'traces') A.clearTraces();
-    });
+    const A = App(), free = A.isFree(), phone = window.matchMedia('(max-width: 640px)').matches;
+    const items = free
+      ? [{ id: 'new', label: 'דף חדש', icon: 'fileNew' }, { id: 'sample', label: 'ציור לדוגמה', icon: 'bulb' }]
+      : [{ id: 'free', label: 'לציור החופשי שלי', icon: 'pencil' }, { id: 'again', label: 'להתחיל מהתחלה', icon: 'restart' }];
+    if (A.traces.size) items.push({ id: 'traces', label: 'ניקוי העקבות', icon: 'eraser' });
+    items.push('-', { id: 'open', label: 'פתיחת קובץ…', icon: 'open', kbd: 'Ctrl+O' });
+    if (A.canSave()) items.push({ id: 'save', label: 'שמירה כקובץ', icon: 'save', kbd: 'Ctrl+S' }, { id: 'png', label: 'שמירה כתמונה', icon: 'image' });
+    if (phone) items.push('-', { id: 'sound', label: A.prefs.sound ? 'השתקה' : 'הפעלת צלילים', icon: A.prefs.sound ? 'soundOff' : 'soundOn' }, { id: 'help', label: 'עזרה', icon: 'help' });
+    const DO = {
+      new: () => A.newSketch(), sample: () => A.loadSample(), free: () => A.openFree(), again: () => A.restart(), traces: () => A.clearTraces(),
+      open: () => UI.openFilePicker(), save: () => A.saveJSON(), png: () => A.exportPNG(), sound: toggleSound, help: () => UI.openModal('help'),
+    };
+    openMenu(anchor, items, (id) => { DO[id](); });
   }
 
   function viewMenu(anchor) {
     const A = App(), P = A.prefs;
-    const items = () => [
-      { id: 'grid', label: 'רשת', check: P.grid },
-      { id: 'snap', label: 'הצמדה לרשת', check: P.snap },
-      { id: 'relations', label: 'סימוני אילוצים', check: P.relations },
-      { id: 'motion', label: 'חיצי תנועה', check: P.motion },
+    const items = [
+      { id: 'grid', label: 'נקודות על הדף', check: P.grid },
+      { id: 'snap', label: 'הצמדה לנקודות של הדף', check: P.snap },
+      { id: 'relations', label: 'מדבקות של חוקים', check: P.relations },
+      { id: 'motion', label: 'חיצים: לאן אפשר לזוז', check: P.motion },
       '-',
-      { id: 'fit', label: 'התאמה לחלון', icon: 'fit', kbd: 'F' },
+      { id: 'fit', label: 'להראות את כל הציור', icon: 'fit', kbd: 'F' },
     ];
-    const pick = (id) => {
+    openMenu(anchor, items, (id) => {
       if (id === 'fit') { A.fitView(); A.render(); return false; }
       P[id] = !P[id];
       A.save();
@@ -736,8 +902,12 @@
         b.querySelector('.mchk').innerHTML = P[id] ? I.svg('check') : '';
       }
       return true;
-    };
-    openMenu(anchor, items(), pick);
+    });
+  }
+
+  function mirrorMenu(anchor) {
+    const A = App();
+    openMenu(anchor, A.MIRRORS.map((n) => ({ id: String(n), label: n || 'בלי', check: A.mirror === n, svg: n ? rays(n) : I.svg('close'), tip: n ? `מראות: ${n} חלקים` : 'בלי מראות' })), (id) => { A.setMirror(+id); }, 'mirrors');
   }
 
   UI.openFilePicker = function () {
@@ -749,129 +919,171 @@
   /* ---------- dialogs ---------- */
 
   let lastFocus = null;
+  /** what is under an open dialog can't be reached with the keyboard */
+  const behind = (on) => { $('pages').inert = on; $('app').inert = on || MG.Pages.isOpen(); };
   UI.modalOpen = () => !$('modal').hidden;
   UI.closeModal = function () {
     const m = $('modal');
     if (m.hidden) return;
     m.hidden = true;
+    behind(false);
     $('sheet').innerHTML = '';
     if (lastFocus && lastFocus.isConnected) lastFocus.focus({ preventScroll: true });
     lastFocus = null;
   };
 
-  UI.openModal = function (kind) {
-    const m = $('modal'), sheet = $('sheet');
-    const html = { welcome: welcomeHTML, help: helpHTML, challenges: challengesHTML, done: doneHTML }[kind];
-    if (!html) return;
-    const body = html();
+  const DIALOGS = {
+    help: { html: helpHTML },
+    teachers: { html: teachersHTML },
+    card: { html: cardHTML, ready: (sheet, id) => MG.Pages.picture(sheet.querySelector('canvas'), MG.Cards.get(id)) },
+    done: { html: doneHTML, ready: doneReady },
+  };
+
+  UI.openModal = function (kind, arg) {
+    const m = $('modal'), sheet = $('sheet'), d = DIALOGS[kind];
+    const body = d && d.html(arg);
     if (!body) return;
     UI.closeMenu();
     if (m.hidden) lastFocus = document.activeElement;
     sheet.className = 'sheet ' + kind;
-    sheet.innerHTML = `<button class="sheet-x" data-close aria-label="סגירה">${I.svg('close')}</button>` + body;
+    sheet.innerHTML = `<button class="sheet-x" data-close aria-label="סגירה">${I.svg('close')}</button><div class="sheet-in">${body}</div>`;
     m.hidden = false;
-    sheet.scrollTop = 0;
+    behind(true);
+    if (d.ready) d.ready(sheet, arg);
     const first = sheet.querySelector('.primary') || sheet.querySelector('button:not(.sheet-x)') || sheet.querySelector('button');
     if (first) first.focus({ preventScroll: true });
   };
 
-  function welcomeHTML() {
-    return `<div class="wel-hero">${LOGO}<div><h1 id="dlgT">מחוגה</h1><p class="lead">סקיצות גאומטריות חכמות: משרטטים ביד חופשית, קובעים אילוצים ומידות, וגוררים כדי לגלות מה נשאר קבוע.</p></div></div>
-      <div class="steps">
-        <div>${I.svg('polygon')}<b>משרטטים</b><span>קטעים, מצולעים ומעגלים, בלי לדייק.</span></div>
-        <div>${I.svg('perpendicular')}<b>מגדירים</b><span>לוחצים על קו כדי לקבוע אורך, או על כמה צורות כדי לקשר ביניהן: מקביל, שווה, משיק.</span></div>
-        <div>${I.svg('select')}<b>חוקרים</b><span>גוררים נקודה כחולה ורואים מה משתנה ומה לא.</span></div>
-      </div>
-      <p class="swatches"><span><i class="sw free"></i>כחול: עוד יכול לזוז</span><span><i class="sw def"></i>שחור: נקבע לגמרי</span><span><i class="sw sel"></i>אדום: מסומן</span></p>
-      <p class="muted">על המסך מחכה שרטוט לדוגמה: משולש ובתוכו מעגל חסום. נסו לגרור את הקודקוד הכחול.</p>
-      <div class="dlg-acts"><button class="btn primary" data-close>להתחיל לשרטט</button><button class="btn" data-open="challenges">${I.svg('trophy')}<span>לאתגרים</span></button></div>`;
-  }
-
   function helpHTML() {
     const tools = TOOLS.map((t) => `<li>${I.svg(t.id)}<div><b>${t.name}</b> <kbd>${t.key}</kbd><span>${t.desc}</span></div></li>`).join('');
     const rels = HELP_RELS.map(([ic, n, d]) => `<li>${I.svg(ic)}<div><b>${n}</b><span>${d}</span></div></li>`).join('');
-    return `<h1 id="dlgT">איך עובדים עם מחוגה</h1>
-      <p class="lead">משרטטים בערך, ואז מדייקים: כל אילוץ ומידה קובעים משהו בצורה. כשהכול נקבע, השרטוט הופך משחור־כחול לשחור, והוא "מוגדר במלואו".</p>
-      <div class="help-grid">
-        <section><h2>כלים</h2><ul class="hl">${tools}</ul></section>
-        <section><h2>אילוצים</h2><ul class="hl">${rels}</ul>
-          <h2>צבעים</h2><ul class="legend">
-            <li><i class="sw free"></i>כחול: עוד יכול לזוז</li>
-            <li><i class="sw def"></i>שחור: נקבע לגמרי</li>
-            <li><i class="sw sel"></i>אדום: מסומן</li>
-            <li><i class="sw bad"></i>כתום: אילוצים שסותרים זה את זה</li>
-            <li><i class="sw dash"></i>מקווקו: קו עזר</li>
-            <li><b class="ltr">(42)</b>&nbsp;מספר בסוגריים: מדידה בלבד</li>
-          </ul></section>
+    return `<h1 id="dlgT">איך משחקים?</h1>
+      <div class="steps">
+        <div>${I.svg('pencil')}<b>מציירים</b><span>קטעים, צורות ומעגלים. בערך זה מספיק טוב.</span></div>
+        <div>${I.svg('equal')}<b>נותנים חוקים</b><span>לוחצים על שתי צורות ובוחרים: שווים, מקבילים, משיקים.</span></div>
+        <div>${I.svg('select')}<b>גוררים</b><span>הכול זז, והחוקים נשמרים. מה עוד נשאר קבוע?</span></div>
+        <div>${I.svg('play')}<b>לוחצים על תנועה</b><span>הציור זז לבד, ונקודה עם עקבות מציירת.</span></div>
       </div>
-      <section><h2>שליטה</h2><ul class="keys">
-        <li><kbd>גלגלת</kbd> זום · <kbd>כפתור ימני</kbd> או <kbd>רווח</kbd> + גרירה: הזזת התצוגה</li>
-        <li>בטלפון ובטאבלט: שתי אצבעות לזום ולהזזה</li>
-        <li>לחיצה על קו או מעגל פותחת לידו שדה לקביעת האורך או הרדיוס; במחשב אפשר פשוט להקליד את המספר</li>
-        <li>בחירת כמה צורות: לוחצים עליהן זו אחר זו, או גוררים מסגרת על שטח ריק · <kbd>Ctrl+A</kbd> בוחר הכול</li>
-        <li><kbd>לחיצה כפולה</kbd> על קטע בוחרת את כל הצורה; על מידה פותחת עריכה</li>
-        <li><kbd>Esc</kbd> ביטול וניקוי הבחירה · <kbd>Delete</kbd> מחיקה · <kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Y</kbd> ביטול וביצוע חוזר</li>
-        <li><kbd>H</kbd> אופקי · <kbd>V</kbd> אנכי · <kbd>E</kbd> שווים · <kbd>F</kbd> התאמה לחלון</li>
-      </ul></section>
-      <div class="dlg-acts"><button class="btn primary" data-close>הבנתי</button><button class="btn" data-open="welcome">מסך הפתיחה</button></div>`;
+      <div class="help-grid">
+        <section><h2>הכלים</h2><ul class="hl">${tools}</ul></section>
+        <section><h2>החוקים</h2><ul class="hl">${rels}</ul></section>
+      </div>
+      <div class="help-grid">
+        <section><h2>מה הצבעים אומרים</h2><ul class="legend">
+          <li><i class="lg-ball"></i>נקודה כחולה: אפשר לגרור אותה</li>
+          <li><i class="lg-ball set"></i>נקודה כהה: היא כבר לא זזה</li>
+          <li><i class="lg-num lock">50</i>מספר על רקע כהה: נעול</li>
+          <li><i class="lg-num">50</i>מספר על רקע לבן: מדידה שמשתנה</li>
+          <li><i class="lg-num never">50</i>מספר על רקע צהוב: לא ישתנה לעולם</li>
+          <li><i class="lg-ball sel"></i>אדום: מה שבחרתם</li>
+          <li><i class="lg-ball bad"></i>כתום: חוקים שלא מסתדרים ביחד</li>
+        </ul></section>
+        <section><h2>כדאי לדעת</h2><ul class="keys">
+          <li>לוחצים על קו או מעגל, ופשוט מקלידים את האורך</li>
+          <li>בוחרים כמה צורות: לוחצים עליהן זו אחר זו, או גוררים מסגרת</li>
+          <li>צורה צבועה אפשר לתפוס באמצע ולהזיז את כולה</li>
+          <li>בטלפון ובטאבלט, שתי אצבעות מקרבות, מרחיקות ומזיזות את הדף</li>
+          <li class="k">גלגלת: להתקרב ולהתרחק · <kbd>רווח</kbd> וגרירה: להזיז את הדף</li>
+          <li class="k"><kbd>M</kbd> תנועה · <kbd>F</kbd> להראות את כל הציור</li>
+          <li class="k"><kbd>H</kbd> אופקי · <kbd>V</kbd> אנכי · <kbd>E</kbd> שווים · <kbd>Ctrl+A</kbd> לבחור הכול</li>
+          <li class="k"><kbd>Ctrl+Z</kbd> ביטול · <kbd>Delete</kbd> מחיקה · <kbd>Esc</kbd> עצירה</li>
+        </ul></section>
+      </div>
+      <div class="dlg-acts"><button class="btn primary" data-close>יאללה, לשחק</button><button class="btn" data-open="teachers">${I.svg('board')}<span>למורים</span></button></div>`;
   }
 
-  function challengesHTML() {
-    const A = App(), list = MG.Challenges.list;
-    const done = list.filter((c) => A.progress[c.id]).length;
-    const cards = list.map((c) => {
-      const dots = [1, 2, 3].map((i) => `<i class="${i <= c.level ? 'on' : ''}"></i>`).join('');
-      const ok = !!A.progress[c.id];
-      const cur = A.challenge && A.challenge.id === c.id;
-      return `<button class="card lv${c.level}${ok ? ' ok' : ''}${cur ? ' cur' : ''}" data-ch="${c.id}">
-        <span class="lvl" aria-label="רמה ${c.level}">${dots}</span>
-        <b>${esc(c.title)}</b><span class="concept">${esc(c.concept)}</span>
-        ${ok ? `<span class="okmark">${I.svg('check')}הושלם</span>` : ''}</button>`;
-    }).join('');
-    return `<h1 id="dlgT">אתגרים</h1>
-      <p class="lead">שמונה משימות קצרות. בכל אחת יש רשימת מטרות שמסתמנות בזמן אמת, רמז, ותובנה גאומטרית בסוף.</p>
-      <p class="progress"><span class="bar"><i style="width:${(done / list.length) * 100}%"></i></span>${done} מתוך ${list.length} הושלמו</p>
-      <div class="cards">${cards}</div>
-      ${A.challenge ? `<div class="dlg-acts"><button class="btn" data-free>${I.svg('close')}<span>יציאה לשרטוט חופשי</span></button></div>` : ''}`;
+  /** links to a challenge make sense only where the address bar is the app's own */
+  const ownPage = () => { try { return window.top === window.self && /^https?:$/.test(location.protocol); } catch (e) { return false; } };
+
+  function teachersHTML() {
+    const W = MG.Challenges.WORLDS, list = MG.Challenges.list;
+    const worlds = W.map((w) => `<li data-world="${w.id}"><b>${esc(w.name)}</b><span>${list.filter((c) => c.world === w.id).map((c) => esc(c.concept)).join('\u00a0· ')}</span></li>`).join('');
+    const link = !ownPage() ? '' : `<h2>קישור ישר לאתגר</h2>
+      <p>בוחרים אתגר ושולחים לכיתה קישור שפותח אותו מיד.</p>
+      <div class="linkrow"><select id="tLink" aria-label="אתגר">${W.map((w) => `<optgroup label="${esc(w.name)}">${list.filter((c) => c.world === w.id).map((c) => `<option value="${c.id}">${esc(c.title)}</option>`).join('')}</optgroup>`).join('')}</select>
+      <button class="btn" data-copy>${I.svg('coincident')}<span>העתקת הקישור</span></button></div>`;
+    return `<h1 id="dlgT">למורים</h1>
+      <p class="lead">במחוגה התלמידים מציירים צורה, נותנים לה חוקים כמו "מקבילים" או "שווים", וגוררים. מה שנשאר קבוע גם כשהכול זז הוא המשפט שרצינו ללמד.</p>
+      <h2>מה לומדים בכל עולם</h2><ul class="tworlds">${worlds}</ul>
+      <h2>איך אפשר לפתוח שיעור</h2>
+      <ol class="tsteps"><li>מקרינים אתגר ניחוש, למשל "שלוש זוויות נפגשות", ומצביעים בכיתה לפני שגוררים.</li>
+      <li>פותרים ביחד אתגר אחד, ואז כל זוג ממשיך במסע בקצב שלו. כל האתגרים פתוחים מההתחלה.</li>
+      <li>בסוף חוזרים לציור החופשי ומחפשים את המשפט באלבום הגילויים.</li></ol>
+      ${link}
+      <h2>פרטיות</h2><p>בלי הרשמה ובלי פרסומות. הציורים וההתקדמות נשמרים רק בדפדפן שבו משחקים.</p>
+      <div class="dlg-acts"><button class="btn primary" data-page="map">${I.svg('map')}<span>למפת האתגרים</span></button><button class="btn" data-close>סגירה</button></div>`;
   }
+
+  function cardHTML(id) {
+    const c = MG.Cards.get(id);
+    return c && `<div class="big-pic"><canvas></canvas></div><h1 id="dlgT">${esc(c.title)}</h1>
+      <p class="insight">${esc(c.text)}</p><p class="more">${esc(c.more)}</p>
+      <div class="dlg-acts"><button class="btn primary" data-card="${c.id}">${I.svg('select')}<span>לשחק עם זה</span></button><button class="btn" data-close>סגירה</button></div>`;
+  }
+
+  const PRAISE = ['כל הכבוד!', 'איזה יופי!', 'בול!', 'מצוין!', 'הצלחתם!', 'וואו!'];
 
   function doneHTML() {
-    const ch = App().challenge;
+    const A = App(), ch = A.challenge;
     if (!ch) return '';
-    const list = MG.Challenges.list;
-    const all = list.every((c) => App().progress[c.id]);
-    return `<div class="done-mark" aria-hidden="true"><svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="28"/><path d="M19 33.5l9 9 18-20"/></svg></div>
-      <h1 id="dlgT">כל הכבוד!</h1>
-      <p class="kicker">${esc(ch.def.title)} · ${esc(ch.def.concept)}</p>
-      <p class="insight">${esc(ch.def.insight)}</p>
-      ${all ? '<p class="muted">השלמתם את כל האתגרים. עכשיו תורכם להמציא אחד.</p>' : ''}
-      <div class="dlg-acts"><button class="btn primary" data-next><span>לאתגר הבא</span>${I.svg('next')}</button><button class="btn" data-close>להישאר כאן</button></div>`;
+    const d = ch.def, list = MG.Challenges.list, g = d.guess, pr = ch.prize || {}, card = pr.card && MG.Cards.get(pr.card);
+    const n = list.filter((c) => A.progress[c.id]).length;
+    const guess = !g || ch.st.guess == null ? '' : `<p class="verdict">${ch.st.guess === g.answer ? 'ניחשתם נכון!' : 'הפתעה! התשובה היא:'} <b>${esc(g.options[g.answer])}</b></p>`;
+    return `<div class="done-top"><canvas id="doneHugi"></canvas><svg class="done-star" viewBox="0 0 24 24" aria-hidden="true"><path d="${I.paths.star}"/></svg></div>
+      <h1 id="dlgT">${n === list.length ? 'סיימתם את כל המסע!' : PRAISE[list.indexOf(d) % PRAISE.length]}</h1>
+      ${guess}<p class="insight">${esc(d.insight)}</p>
+      ${pr.world ? `<p class="prize hat"><canvas></canvas><span>סיימתם את ${esc(pr.world.name)}, וחוגי קיבל כובע חדש!</span></p>` : ''}
+      ${card ? `<button class="prize" data-open="card" data-arg="${card.id}"><canvas></canvas><span><b>קלף חדש באלבום</b>${esc(card.title)}</span></button>` : ''}
+      <div class="dlg-acts"><button class="btn primary" data-next><span>${n === list.length ? 'לשחק שוב' : 'לאתגר הבא'}</span>${I.svg('next')}</button><button class="btn" data-page="map">${I.svg('map')}<span>למפה</span></button><button class="btn plain" data-close>להישאר כאן</button></div>`;
   }
 
-  /* ---------- inspector toggle ---------- */
+  function doneReady(sheet) {
+    const A = App(), pr = (A.challenge && A.challenge.prize) || {};
+    const v = new MG.Hugi.View(sheet.querySelector('#doneHugi'), { mood: 'happy', hat: A.hat });
+    v.hop();
+    const pic = sheet.querySelector('button.prize canvas'), hat = sheet.querySelector('.prize.hat canvas');
+    if (pic) MG.Pages.picture(pic, MG.Cards.get(pr.card), 0.5);
+    if (hat) new MG.Hugi.View(hat, { mood: 'happy', hat: pr.world.hat });
+    sound('win');
+    MG.Fx.confetti();
+  }
 
-  const wide = () => window.matchMedia('(min-width: 1000px)').matches;
+  async function copyLink(btn) {
+    const url = location.origin + location.pathname + '#' + $('tLink').value;
+    try { await navigator.clipboard.writeText(url); btn.querySelector('span').textContent = 'הועתק!'; } catch (e) { window.prompt('הקישור לאתגר:', url); return; }
+    setTimeout(() => { if (btn.isConnected) btn.querySelector('span').textContent = 'העתקת הקישור'; }, 1800);
+  }
+
+  /* ---------- details panel, open or closed ---------- */
+
+  const mqWide = window.matchMedia('(min-width: 1000px)');
+  const wide = () => mqWide.matches;
   /** a phone or tablet without a mouse */
   function touchFirst() {
     const A = App();
     if (A.lastPointerType) return A.lastPointerType === 'touch';
     return !!(window.matchMedia && matchMedia('(pointer: coarse)').matches);
   }
-  function setInspector(open) {
+  function showPanel(open) {
     document.body.classList.toggle('insp-open', open);
-    document.body.classList.toggle('insp-closed', !open);
     $('bPanel').setAttribute('aria-pressed', String(open));
-    if (App().A) renderChallenge();
+    if (App().A) renderCard();
+  }
+  /** beside the drawing the choice is remembered; on a small screen the panel always starts closed */
+  UI.setPanel = (open) => showPanel(!!open && wide());
+  function togglePanel(open) {
+    showPanel(open);
+    if (wide()) { App().prefs.panel = open; App().save(); }
   }
 
-  /* ---------- dimension input ---------- */
+  /* ---------- typed numbers ---------- */
 
   function applyDimInput(inp) {
     const A = App(), c = A.M.con(inp.dataset.cid);
     if (!c || inp.readOnly) return;
     const v = parseExpr(inp.value);
     if (v == null) {
-      A.toast('לא הצלחתי לקרוא את המספר', 'warn');
+      A.toast('את המספר הזה לא הצלחתי לקרוא', 'warn');
       inp.value = f(c.driving ? c.value : A.M.dimValue(c), 3);
       return;
     }
@@ -884,7 +1096,7 @@
     const A = App(), text = inp.value.trim();
     const v = text ? parseExpr(text) : null;
     if (v == null) {
-      if (text) A.toast('לא הצלחתי לקרוא את המספר', 'warn');
+      if (text) A.toast('את המספר הזה לא הצלחתי לקרוא', 'warn');
       inp.value = inp.defaultValue;
       return;
     }
@@ -934,9 +1146,9 @@
     });
   }
 
-  /** typing a number while a line or circle is selected goes straight into its size field */
+  /** typing a number while a line, a circle or a measurement is selected goes straight into its field */
   UI.focusSize = function () {
-    const ctx = $('ctx'), inp = $('sizeIn');
+    const ctx = $('ctx'), inp = $('sizeIn') || $('dimIn-ctx');
     if (!inp || ctx.hidden) return false;
     if (inp.readOnly) { sizeLockedNote(inp); return true; }
     inp.focus({ preventScroll: true });
@@ -945,7 +1157,7 @@
   };
 
   function sizeLockedNote(inp) {
-    App().toast(`ה${inp.labels && inp.labels[0] ? inp.labels[0].textContent : 'אורך'} כבר נקבע על ידי האילוצים והמידות האחרות. כדי לשנות אותו, שנו אחד מהם`, 'info');
+    App().toast(`את ה${inp.labels && inp.labels[0] ? inp.labels[0].textContent : inp.dataset.cid ? 'מספר' : 'אורך'} כבר קובעים החוקים והמידות האחרות. כדי לשנות אותו, שנו אחד מהם`, 'info');
   }
 
   /* ---------- shared click handling for panels ---------- */
@@ -971,30 +1183,45 @@
     } else if ('sizeok' in d) {
       const inp = t.parentElement.querySelector('.size-in');
       if (inp) { leaveInput(inp); applyInput(inp); UI.update(); }
-    } else if (d.sides) UI.stepSides(+d.sides);
-    else if (d.open) UI.openModal(d.open);
+    }
   }
 
   /* ---------- init ---------- */
 
   UI.init = function () {
     for (const el of document.querySelectorAll('[data-ic]')) el.outerHTML = I.svg(el.dataset.ic);
-    const logo = $('logoSlot');
-    if (logo) logo.outerHTML = LOGO;
-
+    $('logoSlot').outerHTML = LOGO;
+    $('rail').innerHTML = TOOLS.map((t, i) => `<button class="tool ${t.kind}" data-tool="${t.id}" title="${t.name} (${t.key})" aria-label="${t.name}" aria-pressed="false">${I.svg(t.id)}<span class="lbl">${t.name}</span></button>`).join('');
     $('rail').addEventListener('click', (e) => {
       const b = e.target.closest('[data-tool]');
-      if (b) App().setTool(b.dataset.tool);
+      if (!b) return;
+      hush();
+      App().setTool(b.dataset.tool);
     });
 
+    face = new MG.Hugi.View($('hugiCv'), {});
+    window.addEventListener('pointermove', (e) => { if (e.pointerType !== 'touch') face.watch(e.clientX, e.clientY); }, { passive: true });
+    window.addEventListener('pointerdown', (e) => face.watch(e.clientX, e.clientY), { passive: true });
+    $('hugi').addEventListener('click', ask);
+    $('toasts').addEventListener('click', hush);
+    $('opts').addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      if (b.dataset.sides) UI.stepSides(+b.dataset.sides);
+      else if (b.dataset.brush) { App().brush = +b.dataset.brush; sound('place', App().brush + 2); renderOpts(); App().refreshHint(); }
+    });
+
+    $('bHome').addEventListener('click', () => MG.Pages.open('home'));
     $('bFile').addEventListener('click', (e) => fileMenu(e.currentTarget));
     $('bUndo').addEventListener('click', () => App().undo());
     $('bRedo').addEventListener('click', () => App().redo());
-    $('bChal').addEventListener('click', () => UI.openModal('challenges'));
+    $('bChal').addEventListener('click', () => MG.Pages.open('map'));
+    $('bSound').addEventListener('click', toggleSound);
     $('bHelp').addEventListener('click', () => UI.openModal('help'));
-    $('bPanel').addEventListener('click', () => setInspector(!document.body.classList.contains('insp-open')));
-    $('bInspClose').addEventListener('click', () => setInspector(false));
-    setInspector(wide());
+    $('bPanel').addEventListener('click', () => togglePanel(!document.body.classList.contains('insp-open')));
+    $('bInspClose').addEventListener('click', () => togglePanel(false));
+    $('bPlay').addEventListener('click', () => App().togglePlay());
+    $('bMirror').addEventListener('click', (e) => mirrorMenu(e.currentTarget));
 
     $('viewbar').addEventListener('click', (e) => {
       const b = e.target.closest('[data-view]');
@@ -1011,7 +1238,6 @@
       el.addEventListener('click', onPanelClick);
       bindDimInputs(el);
     }
-    $('hint').addEventListener('click', onPanelClick);
     const body = $('insp-body');
     body.addEventListener('mouseover', (e) => {
       const li = e.target.closest('[data-k]');
@@ -1019,21 +1245,15 @@
     });
     body.addEventListener('mouseleave', () => App().setHover(null));
 
-    const onChal = (e) => {
-      const A = App(), ch = A.challenge, b = e.target.closest('button');
-      if (!b || !ch) return;
-      if ('chToggle' in b.dataset) ch.collapsed = !ch.collapsed;
-      else if ('chExit' in b.dataset) { A.exitChallenge(); return; }
-      else if ('chHint' in b.dataset) ch.hint = !ch.hint;
-      else if ('chNext' in b.dataset) { A.startChallenge(A.nextChallenge()); return; }
-      A.save();
-      renderChallenge();
-    };
-    $('chal').addEventListener('click', onChal);
-    $('insp-chal').addEventListener('click', onChal);
-    const mqWide = window.matchMedia('(min-width: 1000px)');
-    const onWide = () => { setInspector(mqWide.matches); };
-    if (mqWide.addEventListener) mqWide.addEventListener('change', onWide);
+    $('chal').addEventListener('click', onCard);
+    $('insp-chal').addEventListener('click', onCard);
+    $('find').addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      $('find').hidden = true;
+      if (b.dataset.fOpen) { MG.Pages.open('album'); UI.openModal('card', b.dataset.fOpen); }
+    });
+    if (mqWide.addEventListener) mqWide.addEventListener('change', () => UI.setPanel(App().prefs.panel));
 
     $('modal').addEventListener('click', (e) => {
       const A = App();
@@ -1042,16 +1262,22 @@
       if (!b) return;
       const d = b.dataset;
       if ('close' in d) UI.closeModal();
-      else if (d.open) UI.openModal(d.open);
-      else if (d.ch) { UI.closeModal(); A.startChallenge(d.ch); }
-      else if ('next' in d) { UI.closeModal(); A.startChallenge(A.nextChallenge()); }
-      else if ('free' in d) { UI.closeModal(); A.exitChallenge(); }
+      else if (d.open) UI.openModal(d.open, d.arg);
+      else if ('copy' in d) copyLink(b);
+      else {
+        UI.closeModal();
+        if ('next' in d) { MG.Pages.close(); A.startChallenge(A.nextChallenge()); }
+        else if (d.page) MG.Pages.open(d.page);
+        else if (d.card) { MG.Pages.close(); A.openMachine('card', d.card); }
+      }
     });
 
     document.addEventListener('pointerdown', (e) => {
       const m = $('menu');
       if (!m.hidden && !m.contains(e.target) && !(menuFor && menuFor.contains(e.target))) UI.closeMenu();
     }, true);
+    // every button answers with a small tap, unless what it did has a sound of its own
+    document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('button')) sound('tap'); });
 
     $('fileIn').addEventListener('change', (e) => {
       const file = e.target.files && e.target.files[0];
@@ -1067,11 +1293,6 @@
       e.preventDefault();
       App().openFile(file);
     });
-
-    if (!wide() && window.matchMedia('(max-width: 640px)').matches) {
-      // small screens start with the challenge card folded
-      UI._narrow = true;
-    }
   };
 
   MG.UI = UI;
