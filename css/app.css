@@ -202,7 +202,7 @@ main { flex: 1; display: flex; min-height: 0; position: relative; }
 .status.empty .dot { background: var(--line-2); }
 
 .bottom {
-  position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 3;
+  position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 5;
   display: flex; flex-direction: column; align-items: center; gap: 8px;
   width: max-content; max-width: calc(100% - 420px); pointer-events: none;
 }
@@ -212,6 +212,7 @@ main { flex: 1; display: flex; min-height: 0; position: relative; }
   background: var(--chrome); color: var(--ink-2); box-shadow: var(--shadow-sm);
   font-size: 14px; text-align: center;
 }
+.hint .txt { text-wrap: balance; }
 .sides { display: inline-flex; align-items: center; gap: 6px; padding-inline-start: 12px; border-inline-start: 1px solid var(--line); font-weight: 600; color: var(--ink); }
 .sides b { font: 700 18px/1 var(--serif); min-width: 1.4em; text-align: center; }
 .sb { width: 32px; height: 32px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--paper); cursor: pointer; font-size: 18px; line-height: 1; }
@@ -266,9 +267,14 @@ main { flex: 1; display: flex; min-height: 0; position: relative; }
 .cb:disabled { opacity: 0.55; cursor: default; background: transparent; }
 .cb-sep { width: 1px; align-self: stretch; margin: 6px 3px; background: var(--line); }
 .cb-note { padding: 0 10px; color: var(--muted); font-size: 14px; }
+@container (max-width: 520px) { .ctx .cb-sep { display: none; } }
 .cb-name { display: inline-flex; align-items: center; gap: 7px; padding: 0 10px; font-weight: 600; }
 .cb-dim { display: inline-flex; align-items: center; gap: 4px; padding: 0 4px; direction: ltr; }
 .cb-dim b { font-size: 16px; color: var(--muted); }
+.cb-size { display: inline-flex; align-items: center; gap: 2px; padding-inline-start: 8px; }
+.cb-lbl { padding-inline-end: 6px; font-weight: 600; font-size: 14.5px; white-space: nowrap; cursor: inherit; }
+.cb-size .dim-in { width: 84px; }
+.size-in::placeholder { color: var(--muted); font-weight: 500; opacity: 1; }
 .unit { color: var(--muted); font-weight: 600; }
 .dim-in {
   width: 92px; height: 36px; padding: 0 8px;

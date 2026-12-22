@@ -6,7 +6,12 @@
   const T = {};
   const App = () => MG.App;
   const R = () => MG.Render;
-  const SNAP = 11, CURVE = 8, ALIGN = 7, DRAG_START = 4, TAP = 6;
+  const SNAP = 11, DRAG_START = 4, TAP = 6;
+
+  /** a finger covers more and wobbles more than a mouse: wider targets, and a small slip is still a tap */
+  const isTouch = () => App().lastPointerType === 'touch';
+  const dragStart = () => (isTouch() ? 10 : DRAG_START);
+  const tapMax = () => (isTouch() ? 14 : TAP);
 
   /** points that are drawn: endpoints, centres, free points and the origin */
   T.visiblePointIds = function (M) {
@@ -19,26 +24,31 @@
   /* ---------- picking ---------- */
   T.pick = function (spt, opts) {
     opts = opts || {};
-    const A = App(), M = A.M, Rr = R();
+    const A = App(), M = A.M, Rr = R(), touch = isTouch();
     let best = null;
     const consider = (key, d, pri) => {
       const score = d - pri;
       if (!best || score < best.score) best = { key, score };
     };
+    // the priorities let a point win over the lines it ends, yet keep a line easy to tap along its length
+    const ptMax = touch ? 24 : SNAP, ptPri = touch ? 12 : 20;
     for (const id of T.visiblePointIds(M)) {
       if (opts.skip && opts.skip.has(id)) continue;
       const q = Rr.toS(M.pt(id));
       const d = Math.hypot(q.x - spt.x, q.y - spt.y);
-      if (d <= SNAP) consider('p:' + id, d, 20);
+      if (d <= ptMax) consider('p:' + id, d, ptPri);
     }
     if (!opts.geomOnly) {
+      const pad = touch ? 10 : 3;
       for (const [cid, r] of Rr.hits.dims) {
-        if (spt.x >= r.x - 3 && spt.x <= r.x + r.w + 3 && spt.y >= r.y - 3 && spt.y <= r.y + r.h + 3) consider('k:' + cid, 0, 15);
+        const dx = Math.max(r.x - spt.x, 0, spt.x - r.x - r.w), dy = Math.max(r.y - spt.y, 0, spt.y - r.y - r.h);
+        const d = Math.hypot(dx, dy);
+        if (d <= pad) consider('k:' + cid, d, touch ? 8 : 15);
       }
       if (A.prefs.relations) {
         for (const b of Rr.hits.badges) {
           const d = Math.max(Math.abs(b.x - spt.x), Math.abs(b.y - spt.y));
-          if (d <= 10) consider('k:' + b.cid, d, 15);
+          if (d <= 10) consider('k:' + b.cid, d, touch ? -2 : 15);
         }
       }
     }
@@ -50,7 +60,8 @@
         const a = M.pt(e.p1), b = M.pt(e.p2);
         d = (e.axis ? G.distToLine(w, a, b) : G.distToSeg(w, a, b)) * s;
       } else d = Math.abs(G.dist(w, M.pt(e.c)) - e.r) * s;
-      if (d <= (e.axis ? 5 : 8)) consider('e:' + e.id, d, e.axis ? -2 : 0);
+      const max = touch ? (e.axis ? 12 : 20) : e.axis ? 5 : 8;
+      if (d <= max) consider('e:' + e.id, d, e.axis ? -2 : 0);
     }
     return best ? best.key : null;
   };
@@ -76,6 +87,9 @@
   T.infer = function (spt, opts) {
     opts = opts || {};
     const A = App(), M = A.M, Rr = R(), s = A.view.s;
+    // wider while drawing with a finger; a dragged point stays strict so it doesn't stick to things by accident
+    const wide = isTouch() && !opts.drag;
+    const SNAP = wide ? 20 : 11, CURVE = wide ? 13 : 8, ALIGN = wide ? 9 : 7;
     const out = { w: Rr.toW(spt), snap: null, guides: [], badges: [], hv: null };
     const skip = opts.skip || new Set();
     const skipEnt = opts.skipEnt || new Set();
@@ -197,9 +211,14 @@
     st: null,
     reset() { this.st = null; },
     hint() {
-      const n = App().sel.size;
-      if (!n) return 'סמנו צורות כדי להוסיף אילוץ · גררו נקודה כחולה כדי לחקור';
-      return 'בחרו אילוץ בסרגל שליד הבחירה, או סמנו עוד צורות · לחיצה על רקע ריק מנקה';
+      const A = App(), n = A.sel.size, s = A.selParts();
+      if (!n) return 'לחצו על קו כדי לקבוע אורך · אפשר לבחור כמה צורות ביחד · גררו נקודה כחולה כדי לחקור';
+      const clear = 'לחיצה על רקע ריק מנקה';
+      if (s.K.length) return (s.K[0].type === 'dim' ? 'הקלידו ערך כדי לקבוע את המידה · ' : 'אפשר למחוק את האילוץ בסרגל שלידו · ') + clear;
+      if (n > 1) return `נבחרו ${n} צורות · לחצו על צורה כדי להוסיף או להסיר אותה · ` + clear;
+      const e = s.C[0] || s.L.find((l) => !l.axis);
+      const typed = e && !isTouch() && !A.sizeSettled(e) ? `הקלידו מספר כדי לקבוע ${s.C.length ? 'רדיוס' : 'אורך'} · ` : '';
+      return typed + 'לחצו על עוד צורות כדי לבחור כמה ביחד · ' + clear;
     },
     down(ev) {
       this.st = { at: ev.spt, key: T.pick(ev.spt), moved: false, mode: null, w0: R().toW(ev.spt) };
@@ -216,7 +235,7 @@
         return;
       }
       if (!st.moved) {
-        if (Math.hypot(ev.spt.x - st.at.x, ev.spt.y - st.at.y) < DRAG_START) return;
+        if (Math.hypot(ev.spt.x - st.at.x, ev.spt.y - st.at.y) < dragStart()) return;
         st.moved = true;
         this.begin(st);
       }
@@ -266,7 +285,7 @@
       const A = App(), M = A.M, w = R().toW(ev.spt);
       switch (st.mode) {
         case 'point': {
-          const inf = T.infer(ev.spt, { skip: st.skip, skipEnt: st.skipEnt });
+          const inf = T.infer(ev.spt, { skip: st.skip, skipEnt: st.skipEnt, drag: true });
           st.inf = inf.snap && inf.snap.kind !== 'mid' ? inf : null;
           A.snapVis = st.inf;
           A.dragStep(() => {
@@ -354,7 +373,7 @@
       },
       up(ev) {
         if (ev.button !== 0 || !this.at) return;
-        const moved = Math.hypot(ev.spt.x - this.at.x, ev.spt.y - this.at.y) > TAP;
+        const moved = Math.hypot(ev.spt.x - this.at.x, ev.spt.y - this.at.y) > tapMax();
         if (!this.st) {
           this.begin(this.downInf);
           if (moved) this.place(this.inferAt(ev.spt));
@@ -453,7 +472,7 @@
     };
     tool.up = function (ev) {
       if (ev.button !== 0 || !this.at) return;
-      const moved = Math.hypot(ev.spt.x - this.at.x, ev.spt.y - this.at.y) > TAP;
+      const moved = Math.hypot(ev.spt.x - this.at.x, ev.spt.y - this.at.y) > tapMax();
       if (!this.c) {
         this.c = this.downInf;
         if (moved) { this.create(this.second(ev.spt)); this.c = null; }

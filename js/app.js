@@ -83,9 +83,13 @@
     M.gc();
     this.analyze();
     const json = JSON.stringify(M.toJSON());
-    if (json !== this.history[this.hIndex]) {
+    const cur = this.history[this.hIndex];
+    if (!cur || json !== cur.json) {
+      // opts.view: the view before a step that moved it, so undo can bring it back
+      const step = { json };
+      if (opts.view && this.viewMoved(opts.view)) { step.v0 = opts.view; step.v1 = this.viewState(); }
       this.history.splice(this.hIndex + 1);
-      this.history.push(json);
+      this.history.push(step);
       if (this.history.length > 200) this.history.shift();
       this.hIndex = this.history.length - 1;
     }
@@ -140,17 +144,28 @@
     if (this.canRedo()) this.goto(this.hIndex + 1);
   };
   App.goto = function (i) {
-    const from = this.M.snapshot();
+    const from = this.M.snapshot(), seen = this.viewState();
+    const view = i < this.hIndex ? this.history[this.hIndex].v0 : this.history[i].v1;
+    if (view) {
+      if (Math.abs(view.s - seen.s) > 1e-9 * seen.s) this.traces.clear();
+      Object.assign(this.view, view);
+    }
     this.hIndex = i;
-    this.M.load(JSON.parse(this.history[i]));
+    this.M.load(JSON.parse(this.history[i].json));
     this.M.seq = Math.max(this.M.seq, this.seqHigh);
-    this.tweenFrom(from);
+    this.tweenFrom(from, seen);
     this.analyze();
     this.afterChange({ silent: true });
   };
 
-  App.tweenFrom = function (from) {
+  /** glide from earlier positions to the current ones. seen: the view they were drawn in, if it has moved since */
+  App.tweenFrom = function (from, seen) {
     if (reduceMotion()) return;
+    if (seen && this.viewMoved(seen)) {
+      // start each point where it stood on the screen
+      const V = this.view, q = seen.s / V.s;
+      for (const [id, v] of from) from.set(id, v.length === 1 ? [v[0] * q] : [V.cx + (v[0] - seen.cx) * q, V.cy + (v[1] - seen.cy) * q]);
+    }
     this.anim = { from, t0: performance.now(), dur: 280 };
     this.requestRender();
   };
@@ -253,6 +268,7 @@
 
   App.selChanged = function () {
     UI().update();
+    this.refreshHint();
     this.render();
   };
 
@@ -520,13 +536,150 @@
       this.toast('הערך הזה נקבע על ידי האילוצים, לכן אי אפשר לנעול אותו. מחקו אילוץ אחר כדי לשחרר אותו', 'warn');
       return false;
     }
-    const cur = c.driving ? c.value : M.dimValue(c);
-    if (c.driving && Math.abs(cur - v) < 1e-12) return true;
-    const from = M.snapshot();
-    const r = M.setDim(c, v);
-    if (r.status !== 'ok') { this.toast('הצורה לא יכולה לקבל את הערך הזה עם האילוצים הקיימים', 'warn'); this.render(); return false; }
-    this.tweenFrom(from);
-    this.commit();
+    if (c.driving && Math.abs(c.value - v) < 1e-12) return true;
+    const from = M.snapshot(), seen = this.viewState(), frame = R.frame();
+    const k = c.driving || c.kind === 'angle' ? 1 : this.adoptScale(M.dimValue(c), v);
+    if (M.setDim(c, v).status !== 'ok') {
+      if (k !== 1) { M.scale(1 / k); Object.assign(this.view, seen); }
+      this.toast('הצורה לא יכולה לקבל את הערך הזה עם האילוצים הקיימים', 'warn');
+      this.render();
+      return false;
+    }
+    this.scaleAdopted(k);
+    this.refit(frame);
+    this.tweenFrom(from, seen);
+    this.commit({ view: seen });
+    return true;
+  };
+
+  /**
+   * The first length in a drawing sets its scale: typing 5 on a side drawn 70 long
+   * resizes everything, view included, so the drawing keeps its shape and only the
+   * numbers change. Returns the factor (1 when nothing was resized).
+   */
+  App.adoptScale = function (now, v) {
+    const M = this.M, V = this.view, k = v / now;
+    if (this.challenge || !(now > 1e-6) || (k > 0.4 && k < 2.5) || M.hasScale()) return 1;
+    M.scale(k);
+    V.cx *= k;
+    V.cy *= k;
+    V.s = this.clampZoom(V.s / k);
+    return k;
+  };
+  App.scaleAdopted = function (k) {
+    if (k === 1) return;
+    this.traces.clear();
+    if (this.M.userEntities().length > 1) this.toast('האורך הראשון קבע את קנה המידה של כל השרטוט', 'info');
+  };
+
+  /** a typed size pushed the drawing off the screen, or shrank it to a speck: fit the view again */
+  App.refit = function (before) {
+    const now = R.frame(16);
+    if (before.seen && (!now.seen || (now.span < 0.2 && now.span < before.span * 0.6))) this.fitView();
+  };
+
+  /* ---------- typed lengths and radii ---------- */
+
+  /** the length dimension of a segment, or the radius/diameter dimension of a circle */
+  App.sizeDim = function (e) {
+    let found = null;
+    for (const c of this.M.constraints.values()) {
+      if (c.type !== 'dim') continue;
+      const hit = e.type === 'line'
+        ? c.kind === 'dist' && ((c.a === e.p1 && c.b === e.p2) || (c.a === e.p2 && c.b === e.p1))
+        : (c.kind === 'radius' || c.kind === 'diameter') && c.e === e.id;
+      if (hit && (!found || c.driving)) found = c;
+    }
+    return found;
+  };
+
+  /** is this length or radius already settled by the rest of the sketch? */
+  App.sizeSettled = function (e) {
+    const M = this.M, c = this.sizeDim(e);
+    if (c) return !c.driving && this.implied.has(c.id);
+    const spec = M.dimSpec([{ t: 'e', id: e.id }]);
+    if (!spec) return true;
+    const probe = Object.assign({ id: '__size', type: 'dim', driving: true, off: { x: 0, y: 0 } }, spec);
+    probe.value = M.dimValue(probe);
+    M.constraints.set(probe.id, probe);
+    try { return (S.dependents(M, [...M.constraints.keys()]).get(probe.id) || 0) > 0; }
+    finally { M.constraints.delete(probe.id); }
+  };
+
+  /** where a new length label goes: outside the shape, clear of the line */
+  App.sizeOff = function (e) {
+    const M = this.M, s = this.view.s || 1;
+    if (e.type === 'circle') { const k = (e.r + 24 / s) * Math.SQRT1_2; return { x: -k, y: k }; }
+    const a = M.pt(e.p1), b = M.pt(e.p2), m = G.mid(a, b), u = G.norm(G.sub(b, a));
+    const n = { x: -u.y, y: u.x };
+    const lp = (this.loops || M.loops()).find((l) => l.edges.includes(e.id));
+    const ids = lp ? lp.pts : [...T.visiblePointIds(M)].filter((id) => id !== 'O');
+    const pts = ids.map((id) => M.pt(id)).filter(Boolean);
+    const c = pts.length ? { x: pts.reduce((t, p) => t + p.x, 0) / pts.length, y: pts.reduce((t, p) => t + p.y, 0) / pts.length } : m;
+    let side = G.dot(n, G.sub(m, c));
+    if (Math.abs(side) < 1e-6 * G.dist(a, b)) side = n.y > 0 || (n.y === 0 && n.x > 0) ? -1 : 1; // on its own: below, or to the left
+    const k = (36 / s) * Math.sign(side), len = G.dist(a, b);
+    // constraint icons sit close to the line; slide the label along it if one is in the way
+    const sa = R.toS(a), px = len * s, su = { x: u.x, y: -u.y };
+    const icons = (R.hits.badges || [])
+      .map((q) => { const v = { x: q.x - sa.x, y: q.y - sa.y }; return { t: (v.x * su.x + v.y * su.y) / px, d: Math.abs(v.x * su.y - v.y * su.x) }; })
+      .filter((q) => q.d < 26 && q.t > -0.1 && q.t < 1.1);
+    const gap = (t) => icons.reduce((g, q) => Math.min(g, Math.abs(q.t - t)), 1), need = Math.max(0.14, 34 / px);
+    const spots = [0.5, 0.28, 0.72];
+    const t = spots.find((q) => gap(q) >= need) || spots.reduce((x, y) => (gap(y) > gap(x) + 0.02 ? y : x));
+    return { x: n.x * k + u.x * (t - 0.5) * len, y: n.y * k + u.y * (t - 0.5) * len };
+  };
+
+  /** lock every given segment to the same length, or circles to the same radius: all of them, or nothing changes */
+  App.setSize = function (ids, v, asDiameter) {
+    const M = this.M;
+    const ents = ids.map((id) => M.ent(id)).filter((e) => e && !e.axis);
+    if (!ents.length) return false;
+    if (!isFinite(v) || v <= 0 || v >= 1e6) { this.toast('המידה צריכה להיות מספר חיובי', 'warn'); return false; }
+    const circle = ents[0].type === 'circle', size = circle && asDiameter ? v / 2 : v;
+    const sizeOf = (e) => (circle ? e.r : M.len(e));
+    const before = M.toJSON(), from = M.snapshot(), seen = this.viewState(), frame = R.frame();
+    const mean = ents.reduce((t, e) => t + sizeOf(e), 0) / ents.length;
+    const k = this.adoptScale(mean, size);
+    let changed = k !== 1;
+    const set = [], fresh = [];
+    for (const e of ents) {
+      const old = this.sizeDim(e);
+      const c = old || M.addDim(M.dimSpec([{ t: 'e', id: e.id }]), null, true).c;
+      const to = c.kind === 'diameter' ? size * 2 : size;
+      if (c.driving) { if (Math.abs(c.value - to) > 1e-9) changed = true; }
+      else if (M.canDrive(c)) {
+        c.driving = true;
+        changed = true;
+        if (!old) fresh.push({ c, e });
+      } else {
+        // it follows from the others, so it needs no label; its size is checked below
+        if (!old) M.removeConstraint(c.id);
+        continue;
+      }
+      set.push({ c, v: to });
+    }
+    const ok = (!set.length || M.setDims(set).status === 'ok') && ents.every((e) => Math.abs(sizeOf(e) - size) < 1e-6 * Math.max(1, size));
+    if (!ok || !changed) {
+      M.load(before);
+      Object.assign(this.view, seen);
+      const what = circle ? 'הרדיוס' : 'האורך';
+      if (!ok && !set.length) this.toast(what + ' כבר נקבע על ידי האילוצים והמידות האחרות. כדי לשנות אותו, שנו אחד מהם', 'info');
+      else if (!ok && ents.length > 1) this.toast(what + ' הזה לא אפשרי לכל הצורות יחד. השרטוט לא השתנה', 'warn');
+      else if (!ok) this.toast('הצורה לא יכולה לקבל את הערך הזה עם האילוצים הקיימים', 'warn');
+      this.render();
+      return ok;
+    }
+    this.scaleAdopted(k);
+    this.refit(frame);
+    if (fresh.length) {
+      // place the new labels around the finished shape
+      this.anim = null;
+      R.draw();
+      for (const x of fresh) x.c.off = this.sizeOff(x.e);
+    }
+    this.tweenFrom(from, seen);
+    this.commit({ view: seen });
     return true;
   };
 
@@ -716,6 +869,10 @@
 
   /* ---------- view ---------- */
 
+  App.clampZoom = (s) => Math.max(1e-3, Math.min(1e4, s));
+  App.viewState = function () { const V = this.view; return { cx: V.cx, cy: V.cy, s: V.s }; };
+  App.viewMoved = function (v) { const V = this.view; return v.cx !== V.cx || v.cy !== V.cy || v.s !== V.s; };
+
   App.defaultView = function () {
     const V = this.view;
     V.cx = 45;
@@ -729,7 +886,7 @@
   App.zoomAt = function (spt, f) {
     const V = this.view;
     const w = R.toW(spt);
-    V.s = Math.max(0.05, Math.min(60, V.s * f));
+    V.s = this.clampZoom(V.s * f);
     const w2 = R.toW(spt);
     V.cx += w.x - w2.x;
     V.cy += w.y - w2.y;
@@ -746,7 +903,7 @@
   App.startChallenge = function (id) {
     const def = this.findChallenge(id);
     if (!def) return;
-    const hadWork = !this.M.isEmpty();
+    const hadWork = !this.M.isEmpty(), view = this.viewState();
     this.setTool('select');
     this.M.clear();
     this.M.seq = this.seqHigh;
@@ -757,7 +914,7 @@
     const narrow = !!(window.matchMedia && matchMedia('(max-width: 640px)').matches);
     this.challenge = { id, def, st, results: [], readout: '', celebrated: false, hint: false, collapsed: narrow };
     this.challengeView();
-    this.commit({ silent: true });
+    this.commit({ silent: true, view });
     if (hadWork) this.toast('השרטוט הקודם לא אבד: אפשר לחזור אליו עם ביטול (Ctrl+Z)', 'info');
   };
 
@@ -812,6 +969,7 @@
 
   App.newSketch = function () {
     if (this.M.isEmpty() && !this.challenge) { this.toast('הדף כבר ריק', 'info'); return; }
+    const view = this.viewState();
     this.challenge = null;
     this.setTool('select');
     this.M.clear();
@@ -819,12 +977,13 @@
     this.traces.clear();
     this.sel.clear();
     this.defaultView();
-    this.commit({ silent: true });
+    this.commit({ silent: true, view });
     this.toast('דף חדש. אפשר לחזור לשרטוט הקודם עם ביטול (Ctrl+Z)', 'info');
   };
 
   App.openData = function (data) {
     if (!data || data.app !== 'mehuga') { this.toast('הקובץ הזה אינו שרטוט של מחוגה', 'warn'); return; }
+    const view = this.viewState();
     this.challenge = null;
     this.setTool('select');
     this.M.load(data);
@@ -833,7 +992,7 @@
     this.traces.clear();
     this.sel.clear();
     this.fitView();
-    this.commit({ silent: true });
+    this.commit({ silent: true, view });
     this.toast('השרטוט נפתח', 'ok');
   };
 
@@ -941,19 +1100,20 @@
     }
     const v = st.view;
     if (v && [v.cx, v.cy, v.s].every((x) => typeof x === 'number' && isFinite(x)) && v.s > 0) {
-      this._restoredView = { cx: v.cx, cy: v.cy, s: Math.max(0.05, Math.min(60, v.s)), m: typeof v.m === 'number' && v.m > 0 ? v.m : 0 };
+      this._restoredView = { cx: v.cx, cy: v.cy, s: this.clampZoom(v.s), m: typeof v.m === 'number' && v.m > 0 ? v.m : 0 };
     }
     return true;
   };
 
   App.loadSample = function () {
+    const view = this.viewState();
     this.challenge = null;
     this.setTool('select');
     this.sample();
     this.traces.clear();
     this.sel.clear();
     this.fitView();
-    this.commit({ silent: true });
+    this.commit({ silent: true, view });
     this.toast('זהו שרטוט לדוגמה: גררו את הקודקוד הכחול, והמעגל יישאר חסום', 'info');
   };
 
@@ -1033,12 +1193,13 @@
     });
 
     cv.addEventListener('pointermove', (e) => {
+      if (e.pointerType) App.lastPointerType = e.pointerType;
       if (input.pointers.has(e.pointerId)) input.pointers.set(e.pointerId, spt(e));
       if (input.pinch) {
         if (input.pointers.size < 2) return;
         const st = pinchState(), V = App.view;
         const w = R.toW(input.pinch.mid);
-        V.s = Math.max(0.05, Math.min(60, V.s * (st.d / input.pinch.d)));
+        V.s = App.clampZoom(V.s * (st.d / input.pinch.d));
         const w2 = R.toW(st.mid);
         V.cx += w.x - w2.x;
         V.cy += w.y - w2.y;
@@ -1130,6 +1291,8 @@
         if (!input.space) { input.space = true; App.updateCursor(); }
         return;
       }
+      // with a line selected, a typed number goes straight into its length field
+      if (App.toolId === 'select' && App.sel.size && /^[0-9.,]$/.test(e.key) && UI().focusSize()) return;
       if (App.tool.key && App.tool.key(e)) { e.preventDefault(); return; }
       if (e.key === 'Escape') { App.escape(); return; }
       if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); App.deleteSelection(); return; }
@@ -1167,7 +1330,7 @@
       const rv = App._restoredView, V = App.view, m = Math.min(V.W, V.H);
       V.cx = rv.cx;
       V.cy = rv.cy;
-      V.s = rv.m && m ? Math.max(0.05, Math.min(60, rv.s * m / rv.m)) : rv.s;
+      V.s = rv.m && m ? App.clampZoom(rv.s * m / rv.m) : rv.s;
     } else if (App.challenge) App.challengeView();
     else App.fitView();
     App.setTool('select');

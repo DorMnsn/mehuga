@@ -24,3 +24,13 @@ http://localhost:8765
 node tests/solver.test.js
 node tests/challenges.test.js
 ```
+
+## עדכון האתר
+
+האתר מתעדכן מהענף `main`, בערך דקה אחרי כל push. לפני שמעלים שינוי בקובצי ה-JavaScript או ה-CSS מריצים:
+
+```
+node tests/stamp.js
+```
+
+זה מעדכן ב-`index.html` חותמת לכל קובץ, כדי שדפדפן שכבר ביקר באתר לא יערבב קבצים ישנים עם חדשים.

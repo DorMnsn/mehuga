@@ -160,6 +160,54 @@ console.log('Fix makes dims implied');
   check('fix again is redundant', M.tryFix({ e: l.id }, Solver.analyze(M)).status === 'redundant');
 }
 
+console.log('Several lengths at once');
+{
+  const M = new Sketch();
+  const { l } = triangle(M, [[0, 0], [60, 0], [30, 52]]);
+  const ds = l.map((e) => M.addDim({ kind: 'dist', a: e.p1, b: e.p2, ent: e.id }).c);
+  const lens = () => l.map((e) => M.len(e));
+  check('three sides drive', ds.every((c) => c.driving));
+  check('all to 60', M.setDims(ds.map((c) => ({ c, v: 60 }))).status === 'ok' && lens().every((x) => near(x, 60)), lens());
+  // one at a time this would pass through 130, 60, 60, which is no triangle
+  check('all to 130 together', M.setDims(ds.map((c) => ({ c, v: 130 }))).status === 'ok' && lens().every((x) => near(x, 130)), lens());
+  check('down to 3, 4, 5', M.setDims([3, 4, 5].map((v, i) => ({ c: ds[i], v }))).status === 'ok' && lens().every((x, i) => near(x, i + 3)), lens());
+  const u = M.dir(l[0]), v = M.dir(l[1]);
+  check('which has a right angle', near(G.dot(u, v), 0, 1e-6), G.dot(u, v));
+  const was = JSON.stringify(M.toJSON());
+  check('3, 4, 20 is refused', M.setDims([3, 4, 20].map((x, i) => ({ c: ds[i], v: x }))).status === 'conflict');
+  check('and nothing changed', JSON.stringify(M.toJSON()) === was);
+}
+
+console.log('A measurement that fails to lock stays a measurement');
+{
+  const M = new Sketch();
+  const { l } = triangle(M, [[0, 0], [80, 0], [30, 50]]);
+  M.addDim({ kind: 'dist', a: l[0].p1, b: l[0].p2, ent: l[0].id });
+  const two = [l[1], l[2]].map((e) => M.addDim({ kind: 'dist', a: e.p1, b: e.p2, ent: e.id }, null, true).c);
+  check('two sides of 20 on a base of 80 are refused', M.setDims(two.map((c) => ({ c, v: 20 }))).status === 'conflict');
+  check('both are still measurements', two.every((c) => !c.driving));
+  check('the triangle is where it was', near(M.len(l[0]), 80) && near(M.len(l[2]), Math.hypot(30, 50)), l.map((e) => M.len(e)));
+}
+
+console.log('Scaling a drawing');
+{
+  const M = new Sketch();
+  const { l } = triangle(M, [[10, 5], [82, 12], [38, 61]]);
+  const c = M.addCircle(M.addPoint(42, 25).id, 12);
+  for (const e of l) M.tryAdd(M.relSpec('tangentLC', e, c));
+  M.tryAdd({ type: 'horizontal', a: l[0].p1, b: l[0].p2, ent: l[0].id });
+  const ang = M.addDim(M.dimSpec([{ t: 'e', id: l[0].id }, { t: 'e', id: l[1].id }])).c;
+  const a0 = ang.value, len0 = M.len(l[0]), r0 = c.r;
+  check('a locked angle gives no scale', !M.hasScale());
+  M.scale(5 / len0);
+  check('the side is 5', near(M.len(l[0]), 5));
+  check('the radius follows', near(c.r, (r0 * 5) / len0));
+  check('the angle does not', ang.value === a0 && near(M.dimValue(ang), a0));
+  check('every relation still holds', Solver.analyze(M).bad.size === 0 && Solver.solve(M).iters <= 1);
+  M.addDim({ kind: 'dist', a: l[0].p1, b: l[0].p2, ent: l[0].id });
+  check('a locked length does', M.hasScale());
+}
+
 console.log('Serialisation round trip');
 {
   const M = new Sketch();

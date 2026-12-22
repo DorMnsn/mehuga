@@ -457,26 +457,54 @@
       return ok;
     }
 
-    /** change a driving dimension, stepping toward big changes */
-    setDim(c, v) {
+    /** change one driving dimension */
+    setDim(c, v) { return this.setDims([{ c, v }]); }
+
+    /**
+     * Change several driving dimensions together: [{c, v}], all of them or none.
+     * They step toward their targets in unison. The side lengths a polygon can
+     * take form a convex set, so a possible shape is never refused because of
+     * an impossible one halfway there.
+     */
+    setDims(list) {
       const snap = this.snapshot();
-      const old = c.driving ? c.value : this.dimValue(c);
-      const wasDriving = c.driving;
-      c.driving = true;
-      const scale = Math.max(Math.abs(old), 1);
-      const steps = Math.min(30, Math.max(1, Math.ceil(Math.abs(v - old) / (0.12 * scale))));
+      const ds = list.map(({ c, v }) => ({ c, v, was: c.driving, old: c.driving ? c.value : this.dimValue(c) }));
+      let steps = 1;
+      for (const d of ds) {
+        d.c.driving = true;
+        steps = Math.max(steps, Math.ceil(Math.abs(d.v - d.old) / (0.12 * Math.max(Math.abs(d.old), 1))));
+      }
+      steps = Math.min(30, steps);
       for (let i = 1; i <= steps; i++) {
-        c.value = old + ((v - old) * i) / steps;
+        for (const d of ds) d.c.value = d.old + ((d.v - d.old) * i) / steps;
         const r = MG.Solver.solve(this, { maxIter: 60 });
         if (!r.ok || this.collapsed()) {
-          c.value = old;
-          c.driving = wasDriving;
+          for (const d of ds) { d.c.value = d.old; d.c.driving = d.was; }
           this.restore(snap);
           return { status: 'conflict' };
         }
       }
-      c.value = v;
+      for (const d of ds) d.c.value = d.v;
       return { status: 'ok' };
+    }
+
+    /** is the drawing tied to a real size: a locked length, or something fixed in place? */
+    hasScale() {
+      for (const c of this.constraints.values()) {
+        if (c.type === 'fix' || (c.type === 'dim' && c.driving && c.kind !== 'angle')) return true;
+      }
+      return false;
+    }
+
+    /** resize everything about the origin; relations and angles survive it */
+    scale(k) {
+      for (const p of this.points.values()) if (!p.fixed) { p.x *= k; p.y *= k; }
+      for (const e of this.entities.values()) if (e.type === 'circle') e.r *= k;
+      for (const c of this.constraints.values()) {
+        if (c.type !== 'dim') continue;
+        c.off = { x: c.off.x * k, y: c.off.y * k };
+        if (c.kind !== 'angle') c.value *= k;
+      }
     }
 
     /* ---------- closed loops (for fills, areas, challenges) ---------- */

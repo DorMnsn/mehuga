@@ -62,10 +62,9 @@
   }
   R.gridStep = () => niceStep(16 / App().view.s);
 
-  /** fit everything in view (origin always included) */
-  R.fit = function (pad) {
-    const A = App(), M = A.M, V = A.view;
-    pad = pad == null ? 70 : pad;
+  /** the box around the drawing (origin always included), with or without dimension labels */
+  R.bounds = function (labels) {
+    const M = App().M;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     const grow = (x, y) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); };
     for (const id of MG.Tools.visiblePointIds(M)) { const p = M.pt(id); grow(p.x, p.y); }
@@ -75,16 +74,36 @@
       grow(o.x - e.r, o.y - e.r);
       grow(o.x + e.r, o.y + e.r);
     }
-    for (const c of M.constraints.values()) {
-      if (c.type !== 'dim') continue;
-      const a = M.dimAnchor(c);
-      grow(a.x + c.off.x, a.y + c.off.y);
+    if (labels) {
+      for (const c of M.constraints.values()) {
+        if (c.type !== 'dim') continue;
+        const a = M.dimAnchor(c);
+        grow(a.x + c.off.x, a.y + c.off.y);
+      }
     }
-    const w = Math.max(x1 - x0, 40), h = Math.max(y1 - y0, 40);
+    return { x0, y0, x1, y1 };
+  };
+
+  /** fit everything in view */
+  R.fit = function (pad) {
+    const A = App(), V = A.view, b = R.bounds(true);
+    pad = pad == null ? 70 : pad;
+    const least = Math.max(b.x1 - b.x0, b.y1 - b.y0) > 1e-6 ? 1e-9 : 40; // a lone point has no size of its own
+    const w = Math.max(b.x1 - b.x0, least), h = Math.max(b.y1 - b.y0, least);
     const pw = Math.max(V.W - pad * 2, 60), ph = Math.max(V.H - pad * 2, 60);
-    V.s = Math.max(0.05, Math.min(40, Math.min(pw / w, ph / h)));
-    V.cx = (x0 + x1) / 2;
-    V.cy = (y0 + y1) / 2;
+    V.s = A.clampZoom(Math.min(pw / w, ph / h));
+    V.cx = (b.x0 + b.x1) / 2;
+    V.cy = (b.y0 + b.y1) / 2;
+  };
+
+  /** how the drawing sits on the screen: is all of it inside the margin, and how much of the view does it span? */
+  R.frame = function (margin) {
+    const V = App().view, b = R.bounds(false), g = margin || 0;
+    const p = S({ x: b.x0, y: b.y1 }), q = S({ x: b.x1, y: b.y0 });
+    return {
+      seen: p.x >= g && p.y >= g && q.x <= V.W - g && q.y <= V.H - g,
+      span: Math.max((q.x - p.x) / (V.W || 1), (q.y - p.y) / (V.H || 1)),
+    };
   };
 
   /* ---------- primitives ---------- */
@@ -783,15 +802,11 @@
 
   /* ---------- export ---------- */
   R.exportPNG = function () {
-    const A = App(), M = A.M, V = A.view;
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    const grow = (x, y) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); };
-    for (const id of MG.Tools.visiblePointIds(M)) { const p = M.pt(id); grow(p.x, p.y); }
-    for (const e of M.entities.values()) if (e.type === 'circle') { const o = M.pt(e.c); grow(o.x - e.r, o.y - e.r); grow(o.x + e.r, o.y + e.r); }
-    for (const c of M.constraints.values()) if (c.type === 'dim') { const a = M.dimAnchor(c); grow(a.x + c.off.x, a.y + c.off.y); }
+    const V = App().view;
+    const { x0, y0, x1, y1 } = R.bounds(true);
     const pad = 48;
     let s = V.s;
-    const bw = Math.max(x1 - x0, 10), bh = Math.max(y1 - y0, 10);
+    const bw = Math.max(x1 - x0, 30 / s), bh = Math.max(y1 - y0, 30 / s);
     s = Math.min(s, 3000 / bw, 3000 / bh);
     const W = Math.ceil(bw * s + pad * 2), H = Math.ceil(bh * s + pad * 2);
     const scale = 2;

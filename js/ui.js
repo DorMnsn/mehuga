@@ -10,7 +10,7 @@
   const UI = {};
 
   const TOOLS = [
-    { id: 'select', name: 'בחירה', key: 'S', desc: 'בוחרים צורות כדי להוסיף להן אילוצים, וגוררים נקודות כדי לחקור.' },
+    { id: 'select', name: 'בחירה', key: 'S', desc: 'לחיצה על קו מאפשרת לקבוע את אורכו. לחיצה על כמה צורות, זו אחר זו, בוחרת אותן ביחד. גוררים נקודות כדי לחקור.' },
     { id: 'point', name: 'נקודה', key: 'P', desc: 'נקודה בודדת. על קו או על מעגל היא נשארת עליו.' },
     { id: 'segment', name: 'קטע', key: 'L', desc: 'לוחצים בין שתי נקודות, או גוררים. אפשר לשרשר קטעים ברצף.' },
     { id: 'polygon', name: 'מצולע', key: 'G', desc: 'קודקוד אחר קודקוד; סוגרים בלחיצה על הקודקוד הראשון.' },
@@ -272,13 +272,16 @@
     return acts.map((a) => `<button class="${cls}${a.on ? ' on' : ''}${a.danger ? ' danger' : ''}" data-act="${a.id}" aria-pressed="${a.danger ? 'false' : !!a.on}" title="${esc(a.tip || a.label)}">${I.svg(a.icon)}<span>${a.label}</span></button>`).join('');
   }
 
+  /** shown when nothing can relate the selected shapes: one is too few, or they are too different */
+  const noRelation = () => (App().sel.size > 1 ? 'אין אילוץ שמתאים לכל הצורות שנבחרו יחד' : 'סמנו עוד צורה כדי לקשר ביניהן');
+
   function geomHTML(s) {
     const A = App();
     let h = head(A.toolId === 'measure' ? 'מודדים' : 'בחירה', selTitle(s));
     h += `<div id="ip-meas">${measHTML(measures(s))}</div>`;
     if (A.toolId === 'select') {
       const opts = A.relationOptions();
-      h += `<section class="ip-sec"><h3>הוספת אילוץ</h3>${opts.length ? `<div class="rels">${relButtons(opts)}</div>` : '<p class="muted">סמנו עוד צורה כדי לקשר ביניהן.</p>'}</section>`;
+      h += `<section class="ip-sec"><h3>הוספת אילוץ</h3>${opts.length ? `<div class="rels">${relButtons(opts)}</div>` : `<p class="muted">${noRelation()}.</p>`}</section>`;
     }
     const ex = existing(s);
     if (ex.length) {
@@ -357,6 +360,35 @@
 
   /* ---------- context bar ---------- */
 
+  /** what a typed length would set: every selected segment, or every selected circle */
+  function sizeTarget(s) {
+    if (s.P.length || s.K.length) return null;
+    if (s.L.length && !s.C.length && s.L.every((l) => !l.axis)) return s.L;
+    if (s.C.length && !s.L.length) return s.C;
+    return null;
+  }
+
+  function sizeHTML(s) {
+    const A = App(), M = A.M, ents = sizeTarget(s);
+    if (!ents) return '';
+    const n = ents.length, line = ents[0].type === 'line';
+    const dim = n === 1 ? A.sizeDim(ents[0]) : null;
+    const dia = !line && !!dim && dim.kind === 'diameter';
+    const val = (e) => {
+      const c = A.sizeDim(e);
+      if (c && c.driving) return c.kind === 'diameter' && !dia ? c.value / 2 : c.value;
+      return line ? M.len(e) : dia ? e.r * 2 : e.r;
+    };
+    const vs = ents.map(val), same = vs.every((v) => Math.abs(v - vs[0]) < 5e-4);
+    const name = line ? 'אורך' : dia ? 'קוטר' : 'רדיוס';
+    const settled = n === 1 && A.sizeSettled(ents[0]);
+    const tip = settled ? `ה${name} נקבע על ידי האילוצים והמידות האחרות` : n > 1 ? `קביעת אותו ${name} לכל הצורות שנבחרו` : `קביעת ${name}: מקלידים מספר ומאשרים`;
+    return `<span class="cb-size" title="${esc(tip)}"><label class="cb-lbl" for="sizeIn">${name}</label>` +
+      `<input class="dim-in size-in" id="sizeIn" data-size="${ents.map((e) => esc(e.id)).join(' ')}" data-dia="${dia ? 1 : 0}" inputmode="decimal" autocomplete="off" spellcheck="false" value="${same ? f(vs[0], 3) : ''}" placeholder="${n > 1 ? 'לכולם' : ''}" aria-label="${esc(tip)}" ${settled ? 'readonly' : ''}>` +
+      (settled ? '' : `<button class="cb ico" data-sizeok title="אישור (Enter)" aria-label="אישור">${I.svg('check')}</button>`) +
+      '</span><span class="cb-sep"></span>';
+  }
+
   function ctxHTML() {
     const A = App(), s = A.selParts();
     if (A.dragging || !A.sel.size) return '';
@@ -369,9 +401,10 @@
     }
     if (A.toolId !== 'select' || s.K.length) return '';
     const opts = A.relationOptions(), acts = actions(s);
-    let h = opts.length
+    let h = sizeHTML(s);
+    h += opts.length
       ? opts.map((o) => `<button class="cb" data-rel="${o.id}" title="${o.label}${o.key ? ' (' + o.key + ')' : ''}">${I.svg(o.icon)}<span>${o.label}</span></button>`).join('')
-      : '<span class="cb-note">סמנו עוד צורה כדי לקשר ביניהן</span>';
+      : `<span class="cb-note">${noRelation()}</span>`;
     if (acts.length) {
       h += '<span class="cb-sep"></span>' + acts.map((a) => `<button class="cb ico${a.on ? ' on' : ''}${a.danger ? ' danger' : ''}" data-act="${a.id}" title="${esc(a.tip || a.label)}" aria-label="${esc(a.label)}" aria-pressed="${a.danger ? 'false' : !!a.on}">${I.svg(a.icon)}</button>`).join('');
     }
@@ -449,6 +482,12 @@
     else if (!below && top < pad) top = b.y1 + gap;
     top = Math.max(pad, Math.min(V.H - h - pad, top));
     const left = Math.max(pad, Math.min(V.W - w - pad, cx - w / 2));
+    // keep clear of the status chip in the corner
+    const st = $('status');
+    if (st && st.offsetWidth && left < st.offsetLeft + st.offsetWidth + 6 && left + w > st.offsetLeft - 6) {
+      const sb = st.offsetTop + st.offsetHeight + 6;
+      if (top < sb && top + h > st.offsetTop - 6) top = sb;
+    }
     el.style.left = Math.round(left) + 'px';
     el.style.top = Math.round(top) + 'px';
     el.style.visibility = 'visible';
@@ -471,6 +510,7 @@
   UI.setHint = function (text) {
     const el = $('hint');
     const t = el.querySelector('.txt');
+    text = String(text || '').replace(/ · /g, '\u00a0· '); // a wrapped line never starts with the separator
     if (t.textContent !== text) t.textContent = text;
     const sides = $('sides');
     const on = App().toolId === 'regular';
@@ -714,7 +754,7 @@
     return `<div class="wel-hero">${LOGO}<div><h1 id="dlgT">מחוגה</h1><p class="lead">סקיצות גאומטריות חכמות: משרטטים ביד חופשית, קובעים אילוצים ומידות, וגוררים כדי לגלות מה נשאר קבוע.</p></div></div>
       <div class="steps">
         <div>${I.svg('polygon')}<b>משרטטים</b><span>קטעים, מצולעים ומעגלים, בלי לדייק.</span></div>
-        <div>${I.svg('perpendicular')}<b>מגדירים</b><span>אופקי, מקביל, שווה, משיק, ומידות שמדייקות את הצורה.</span></div>
+        <div>${I.svg('perpendicular')}<b>מגדירים</b><span>לוחצים על קו כדי לקבוע אורך, או על כמה צורות כדי לקשר ביניהן: מקביל, שווה, משיק.</span></div>
         <div>${I.svg('select')}<b>חוקרים</b><span>גוררים נקודה כחולה ורואים מה משתנה ומה לא.</span></div>
       </div>
       <p class="swatches"><span><i class="sw free"></i>כחול: עוד יכול לזוז</span><span><i class="sw def"></i>שחור: נקבע לגמרי</span><span><i class="sw sel"></i>אדום: מסומן</span></p>
@@ -742,6 +782,8 @@
       <section><h2>שליטה</h2><ul class="keys">
         <li><kbd>גלגלת</kbd> זום · <kbd>כפתור ימני</kbd> או <kbd>רווח</kbd> + גרירה: הזזת התצוגה</li>
         <li>בטלפון ובטאבלט: שתי אצבעות לזום ולהזזה</li>
+        <li>לחיצה על קו או מעגל פותחת לידו שדה לקביעת האורך או הרדיוס; במחשב אפשר פשוט להקליד את המספר</li>
+        <li>בחירת כמה צורות: לוחצים עליהן זו אחר זו, או גוררים מסגרת על שטח ריק · <kbd>Ctrl+A</kbd> בוחר הכול</li>
         <li><kbd>לחיצה כפולה</kbd> על קטע בוחרת את כל הצורה; על מידה פותחת עריכה</li>
         <li><kbd>Esc</kbd> ביטול וניקוי הבחירה · <kbd>Delete</kbd> מחיקה · <kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Y</kbd> ביטול וביצוע חוזר</li>
         <li><kbd>H</kbd> אופקי · <kbd>V</kbd> אנכי · <kbd>E</kbd> שווים · <kbd>F</kbd> התאמה לחלון</li>
@@ -811,39 +853,82 @@
     if (!A.setDimValue(c.id, v)) inp.value = f(c.driving ? c.value : A.M.dimValue(c), 3);
   }
 
+  /** a length or radius typed next to the selection */
+  function applySizeInput(inp) {
+    if (inp.readOnly) return;
+    const A = App(), text = inp.value.trim();
+    const v = text ? parseExpr(text) : null;
+    if (v == null) {
+      if (text) A.toast('לא הצלחתי לקרוא את המספר', 'warn');
+      inp.value = inp.defaultValue;
+      return;
+    }
+    if (!A.setSize(inp.dataset.size.split(' '), v, inp.dataset.dia === '1')) inp.value = inp.defaultValue;
+  }
+
+  function applyInput(inp) {
+    if (inp.dataset.size) applySizeInput(inp);
+    else applyDimInput(inp);
+  }
+
+  function resetInput(inp) {
+    if (inp.dataset.size) { inp.value = inp.defaultValue; return; }
+    const A = App(), c = A.M.con(inp.dataset.cid);
+    if (c) inp.value = f(c.driving ? c.value : A.M.dimValue(c), 3);
+  }
+
+  /** leave the field without letting its blur apply the value a second time */
+  function leaveInput(inp) {
+    inp.dataset.skip = '1';
+    inp.blur();
+    delete inp.dataset.skip;
+  }
+
   function bindDimInputs(root) {
     root.addEventListener('keydown', (e) => {
       const inp = e.target.closest && e.target.closest('.dim-in');
       if (!inp) return;
       if (e.key === 'Enter') {
         e.preventDefault();
-        inp.dataset.skip = '1';
-        inp.blur();
-        delete inp.dataset.skip;
-        applyDimInput(inp);
+        leaveInput(inp);
+        applyInput(inp);
         UI.update();
       } else if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        const A = App(), c = A.M.con(inp.dataset.cid);
-        if (c) inp.value = f(c.driving ? c.value : A.M.dimValue(c), 3);
-        inp.dataset.skip = '1';
-        inp.blur();
-        delete inp.dataset.skip;
+        resetInput(inp);
+        leaveInput(inp);
         UI.update();
       }
     });
     root.addEventListener('change', (e) => {
       const inp = e.target.closest && e.target.closest('.dim-in');
       if (!inp || inp.dataset.skip) return;
-      applyDimInput(inp);
+      applyInput(inp);
+      if (inp.dataset.size) UI.update();
     });
+  }
+
+  /** typing a number while a line or circle is selected goes straight into its size field */
+  UI.focusSize = function () {
+    const ctx = $('ctx'), inp = $('sizeIn');
+    if (!inp || ctx.hidden) return false;
+    if (inp.readOnly) { sizeLockedNote(inp); return true; }
+    inp.focus({ preventScroll: true });
+    inp.select();
+    return true;
+  };
+
+  function sizeLockedNote(inp) {
+    App().toast(`ה${inp.labels && inp.labels[0] ? inp.labels[0].textContent : 'אורך'} כבר נקבע על ידי האילוצים והמידות האחרות. כדי לשנות אותו, שנו אחד מהם`, 'info');
   }
 
   /* ---------- shared click handling for panels ---------- */
 
   function onPanelClick(e) {
     const A = App();
+    const locked = e.target.closest('.size-in[readonly]');
+    if (locked) { sizeLockedNote(locked); return; }
     const t = e.target.closest('button');
     if (!t || t.disabled) return;
     const d = t.dataset;
@@ -857,7 +942,10 @@
     else if (d.rk) { const s = A.selParts(); if (s.K[0]) A.flipRadius(s.K[0].id, d.rk); }
     else if ('dimok' in d) {
       const inp = t.parentElement.querySelector('.dim-in') || t.closest('.ctx, .insp-body').querySelector('.dim-in');
-      if (inp) { inp.dataset.skip = '1'; inp.blur(); delete inp.dataset.skip; applyDimInput(inp); UI.update(); }
+      if (inp) { leaveInput(inp); applyInput(inp); UI.update(); }
+    } else if ('sizeok' in d) {
+      const inp = t.parentElement.querySelector('.size-in');
+      if (inp) { leaveInput(inp); applyInput(inp); UI.update(); }
     } else if (d.sides) UI.stepSides(+d.sides);
     else if (d.open) UI.openModal(d.open);
   }
