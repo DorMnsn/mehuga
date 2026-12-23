@@ -167,7 +167,7 @@
       const ok = this.mode === 'drive' ? this.follow(dt) : this.mode === 'flow' ? this.run(dt, before) : this.mode === 'sway' ? this.sway(dt) : false;
       if (!ok) {
         M.restore(before);
-        if (this.mode === 'sway') { // the way is closed: back along it, and when that is closed too, on from where it stands
+        if (this.mode === 'sway' && this.sc.asked != null) { // an open question, and here its answer would change: back along the way, and when that is closed too, on from where it stands
           this.dir = -this.dir;
           if (++this.stuck > 40) this.restart();
         }

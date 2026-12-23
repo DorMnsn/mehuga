@@ -83,7 +83,7 @@ for (const topic of L.topics) {
       if (q.fig && seed <= 2) { // it moves by itself for ten seconds, as in the app
         const P = new Sketch(), pid = q.draw(P), x = pid.x && P.con(pid.x), was = x && P.dimValue(x), same = () => !x || Math.abs(P.dimValue(x) - was) < 1e-3 * Math.max(1, was);
         const given = [...P.constraints.values()].filter((c) => c.type === 'dim' && c.driving).map((c) => [c, P.dimValue(c)]);
-        const mo = new Motion({ M: P, view: { cx: q.view[0], cy: q.view[1], s: 660 / q.view[2], W: 820, H: 660 }, traces: new Map(), travel: new Map(), allows: same }, {});
+        const mo = new Motion({ M: P, view: { cx: q.view[0], cy: q.view[1], s: 660 / q.view[2], W: 820, H: 660 }, traces: new Map(), travel: new Map(), allows: same, asked: x ? was : null }, {});
         let last = 0;
         for (let k = 1; k <= 300; k++) if (mo.step(1 / 30)) last = k;
         ok(given.every(([c, v]) => Math.abs(P.dimValue(c) - v) < 0.01) && same() && !P.collapsed(), at, 'does not keep its numbers when it moves');
