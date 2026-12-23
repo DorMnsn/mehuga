@@ -774,6 +774,8 @@
       </div></div>`;
   }
 
+  /** the text of a question: an equation stays on one line with the mark after it, when there is room for it */
+  const prose = (s) => esc(s).replace(/\u2066(.+?)\u2069[.,:;?]*/g, '<span class="eq">$&</span>');
   const SAID = { ok: 'נכון!', no: 'עוד לא. מה לבדוק:', hint: 'רמז:', note: '' };
 
   /** what the button for a hint says, or '' when all of the explanation is there */
@@ -805,8 +807,8 @@
     let h = cardTop(`<span class="ch-grade">${gradeOf(t).name}</span>`, t.title, on.collapsed, `<span class="ch-count">${on.i + 1}/${t.items.length}</span>`);
     if (on.collapsed) return h;
     h += `<div class="ch-body"><nav class="q-nav" aria-label="השאלות בנושא">${t.items.map((x, i) => `<button data-q="${i}" class="${done[i] ? 'ok' : ''}" aria-label="שאלה ${i + 1}${done[i] ? ', נפתרה' : ''}" title="${esc(x.name)}" ${i === on.i ? 'aria-current="step"' : ''}>${i + 1}</button>`).join('')}</nav>
-      <h3 class="q-name">${esc(q.name)}</h3><p class="ch-brief">${esc(q.ask)}</p>${answerHTML(on)}
-      <div class="q-say ${on.said ? on.said.type : ''}" role="status">${on.said ? `${SAID[on.said.type] ? `<b>${SAID[on.said.type]}</b> ` : ''}${esc(on.said.say)}` : ''}</div>`;
+      <h3 class="q-name">${esc(q.name)}</h3><p class="ch-brief">${prose(q.ask)}</p>${answerHTML(on)}
+      <div class="q-say ${on.said ? on.said.type : ''}" role="status">${on.said ? `${SAID[on.said.type] ? `<b>${SAID[on.said.type]}</b> ` : ''}${prose(on.said.say)}` : ''}</div>`;
     if (!on.done) {
       h += `<div class="ch-foot${q.kind === 'num' ? ' q-far' : ''}">${q.kind === 'build' ? '<button class="btn sm primary" data-q-check>בדיקה</button>' : ''}
         ${hint ? `<button class="btn sm" data-q-hint>${I.svg('bulb')}<span>${hint}</span></button>` : ''}

@@ -563,6 +563,7 @@ body:not(.insp-open) .insp { display: none; }
 .q-say { margin-top: 14px; padding: 11px 14px; border-radius: 15px; background: var(--soft); font-size: 15.5px; line-height: 1.5; text-wrap: pretty; }
 .q-say:empty { display: none; }
 .q-say b { font: 600 17px/1.4 var(--display); }
+.eq { display: inline-block; max-width: 100%; }
 .q-say.no { background: var(--coral-soft); }
 .q-say.ok, .q-say.hint { background: var(--sun-soft); }
 .guess.short { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
