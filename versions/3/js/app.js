@@ -1,0 +1,1405 @@
+/* מחוגה — the application: state, history, operations, input, boot */
+(function () {
+  'use strict';
+  const MG = (globalThis.MG = globalThis.MG || {});
+  const G = MG.G, S = MG.Solver, T = MG.Tools, R = MG.Render;
+  const UI = () => MG.UI;
+  const KEY_SAVE = 'mehuga-3.sketch.v1', KEY_PROGRESS = 'mehuga-3.progress.v1', KEY_SEEN = 'mehuga-3.seen.v1';
+  const reduceMotion = () => !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  const store = {
+    get(k) {
+      try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : null; } catch (e) { return null; }
+    },
+    set(k, v) {
+      try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage is a convenience only */ }
+    },
+  };
+
+  /** Hebrew names of relations, for toasts and lists */
+  const NAMES = {
+    horizontal: 'אופקי', vertical: 'אנכי', parallel: 'מקבילים', perpendicular: 'מאונכים',
+    equalLength: 'אורכים שווים', equalRadius: 'רדיוסים שווים', tangentLC: 'משיק', tangentCC: 'משיקים',
+    midpoint: 'אמצע הקטע', pointOnLine: 'על הקו', pointOnCircle: 'על המעגל', fix: 'מקובע',
+    collinear: 'מתלכדים', coincident: 'התלכדות',
+  };
+  const DIM_NAMES = { dist: 'אורך', radius: 'רדיוס', diameter: 'קוטר', angle: 'זווית', pointLine: 'מרחק מישר', lineLine: 'מרחק בין ישרים' };
+
+  const TOOL_KEYS = {
+    KeyS: 'select', Digit1: 'select', KeyP: 'point', Digit2: 'point', KeyL: 'segment', Digit3: 'segment',
+    KeyG: 'polygon', Digit4: 'polygon', KeyN: 'regular', Digit5: 'regular', KeyC: 'circle', Digit6: 'circle',
+    KeyD: 'measure', Digit7: 'measure',
+  };
+
+  const App = {
+    M: new MG.Sketch(),
+    view: { cx: 40, cy: 25, s: 3, W: 0, H: 0 },
+    A: null,
+    sel: new Set(),
+    hover: null,
+    prefs: { grid: true, snap: true, relations: true, motion: true },
+    anim: null,
+    traces: new Map(),
+    travel: new Map(),
+    loops: null,
+    tool: null,
+    toolId: 'select',
+    dragging: false,
+    snapVis: null,
+    boxVis: null,
+    history: [],
+    hIndex: -1,
+    seqHigh: 1,
+    implied: new Set(),
+    wasFull: false,
+    challenge: null,
+    progress: {},
+    downloads: undefined,
+    lastPointerType: '',
+    lastClick: null,
+    NAMES,
+    DIM_NAMES,
+    store,
+  };
+  MG.App = App;
+
+  /* ---------- analysis, history ---------- */
+
+  App.analyze = function () {
+    const M = this.M;
+    this.A = S.analyze(M);
+    this.implied = new Set();
+    for (const c of M.constraints.values()) {
+      if (c.type === 'dim' && !c.driving && !M.canDrive(c)) this.implied.add(c.id);
+    }
+  };
+
+  App.isFull = function () {
+    return !!this.A && !this.M.isEmpty() && this.A.dof === 0 && this.A.bad.size === 0;
+  };
+
+  App.commit = function (opts) {
+    opts = opts || {};
+    const M = this.M;
+    M.gc();
+    this.analyze();
+    const json = JSON.stringify(M.toJSON());
+    const cur = this.history[this.hIndex];
+    if (!cur || json !== cur.json) {
+      // opts.view: the view before a step that moved it, so undo can bring it back
+      const step = { json };
+      if (opts.view && this.viewMoved(opts.view)) { step.v0 = opts.view; step.v1 = this.viewState(); }
+      this.history.splice(this.hIndex + 1);
+      this.history.push(step);
+      if (this.history.length > 200) this.history.shift();
+      this.hIndex = this.history.length - 1;
+    }
+    this.seqHigh = Math.max(this.seqHigh, M.seq);
+    this.afterChange(opts);
+  };
+
+  App.afterChange = function (opts) {
+    opts = opts || {};
+    this.pruneSel();
+    for (const id of [...this.traces.keys()]) {
+      const p = this.M.pt(id);
+      if (!p || !p.trace) this.traces.delete(id);
+    }
+    const full = this.isFull();
+    if (full && !this.wasFull && !opts.silent) this.toast('השרטוט מוגדר במלואו: שום דבר כבר לא יכול לזוז', 'ok');
+    this.wasFull = full;
+    this.checkChallenge();
+    this.save();
+    UI().update();
+    this.refreshHint();
+    this.render();
+  };
+
+  App.exists = function (key) {
+    if (!key) return false;
+    const M = this.M;
+    if (key.startsWith('loop:')) return !!M.ent(key.slice(5));
+    const id = key.slice(2);
+    if (key[0] === 'p') return !!M.pt(id);
+    if (key[0] === 'e') return !!M.ent(id);
+    if (key[0] === 'k') return !!M.con(id);
+    return false;
+  };
+
+  App.pruneSel = function () {
+    for (const k of [...this.sel]) if (!this.exists(k)) this.sel.delete(k);
+    if (this.hover && !this.exists(this.hover)) this.hover = null;
+  };
+
+  App.canUndo = function () { return this.hIndex > 0; };
+  App.canRedo = function () { return this.hIndex < this.history.length - 1; };
+
+  App.undo = function () {
+    if (this.dragging) return;
+    this.resetTool();
+    if (this.canUndo()) this.goto(this.hIndex - 1);
+  };
+  App.redo = function () {
+    if (this.dragging) return;
+    this.resetTool();
+    if (this.canRedo()) this.goto(this.hIndex + 1);
+  };
+  App.goto = function (i) {
+    const from = this.M.snapshot(), seen = this.viewState();
+    const view = i < this.hIndex ? this.history[this.hIndex].v0 : this.history[i].v1;
+    if (view) {
+      if (Math.abs(view.s - seen.s) > 1e-9 * seen.s) this.traces.clear();
+      Object.assign(this.view, view);
+    }
+    this.hIndex = i;
+    this.M.load(JSON.parse(this.history[i].json));
+    this.M.seq = Math.max(this.M.seq, this.seqHigh);
+    this.tweenFrom(from, seen);
+    this.analyze();
+    this.afterChange({ silent: true });
+  };
+
+  /** glide from earlier positions to the current ones. seen: the view they were drawn in, if it has moved since */
+  App.tweenFrom = function (from, seen) {
+    if (reduceMotion()) return;
+    if (seen && this.viewMoved(seen)) {
+      // start each point where it stood on the screen
+      const V = this.view, q = seen.s / V.s;
+      for (const [id, v] of from) from.set(id, v.length === 1 ? [v[0] * q] : [V.cx + (v[0] - seen.cx) * q, V.cy + (v[1] - seen.cy) * q]);
+    }
+    this.anim = { from, t0: performance.now(), dur: 280 };
+    this.requestRender();
+  };
+
+  /* ---------- drawing ---------- */
+
+  App.render = function () {
+    if (this._raf) { cancelAnimationFrame(this._raf); this._raf = 0; }
+    R.draw();
+    UI().placeContext();
+  };
+  App.requestRender = function () {
+    if (this._raf) return;
+    this._raf = requestAnimationFrame(() => {
+      this._raf = 0;
+      R.draw();
+      UI().placeContext();
+    });
+  };
+
+  App.refreshHint = function () {
+    UI().setHint(this.tool && this.tool.hint ? this.tool.hint() : '');
+  };
+  App.toast = function (msg, kind) { UI().toast(msg, kind); };
+
+  App.setHover = function (key) {
+    if (key === this.hover) return;
+    this.hover = key;
+    this.updateCursor();
+    this.requestRender();
+  };
+
+  App.updateCursor = function () {
+    const cv = R.canvas;
+    if (!cv) return;
+    let c = 'default';
+    if (input.pan || input.space) c = input.pan ? 'grabbing' : 'grab';
+    else if (this.toolId === 'select') {
+      if (this.dragging) c = 'grabbing';
+      else if (this.hover && !this.hover.startsWith('loop:')) c = 'pointer';
+    } else c = 'crosshair';
+    cv.style.cursor = c;
+  };
+
+  /* ---------- tools ---------- */
+
+  App.setTool = function (id) {
+    if (!T.tools[id]) return;
+    const prev = this.toolId;
+    if (this.dragging) this.cancelDrag();
+    if (this.tool && this.tool.reset) this.tool.reset();
+    this.toolId = id;
+    this.tool = T.tools[id];
+    if (this.tool.reset) this.tool.reset();
+    this.snapVis = null;
+    this.boxVis = null;
+    if (prev !== id) this.sel.clear();
+    this.hover = null;
+    this.updateCursor();
+    UI().update();
+    this.refreshHint();
+    this.render();
+  };
+
+  App.resetTool = function () {
+    if (this.tool && this.tool.reset) this.tool.reset();
+    this.snapVis = null;
+    this.boxVis = null;
+  };
+
+  /** a second finger landed: drop whatever the first finger started */
+  App.cancelGesture = function () {
+    const t = this.tool;
+    if (!t) return;
+    if (t.id === 'select' && t.st) {
+      if (t.st.moved && (t.st.mode === 'point' || t.st.mode === 'line' || t.st.mode === 'radius')) {
+        this.snapVis = null;
+        this.endDrag();
+      }
+      t.st = null;
+      this.boxVis = null;
+    }
+    if ('at' in t) t.at = null;
+    this.render();
+  };
+
+  App.escape = function () {
+    if (this.dragging) { this.cancelDrag(); return; }
+    if (this.tool && this.tool.cancel && this.tool.cancel()) {
+      this.snapVis = null;
+      this.refreshHint();
+      this.render();
+      return;
+    }
+    if (this.sel.size) { this.sel.clear(); this.selChanged(); return; }
+    if (this.toolId !== 'select') this.setTool('select');
+  };
+
+  /* ---------- selection ---------- */
+
+  App.selChanged = function () {
+    UI().update();
+    this.refreshHint();
+    this.render();
+  };
+
+  App.clickSelect = function (key) {
+    const sel = this.sel;
+    const hasK = [...sel].some((k) => k[0] === 'k');
+    if (!key) {
+      const at = this.lastClick ? R.toW(this.lastClick) : null;
+      const lp = at ? T.loopAt(at) : null;
+      if (lp) {
+        const keys = lp.edges.map((id) => 'e:' + id);
+        const all = keys.every((k) => sel.has(k));
+        if (hasK) sel.clear();
+        for (const k of keys) { if (all) sel.delete(k); else sel.add(k); }
+      } else sel.clear();
+    } else if (key[0] === 'k') {
+      const only = sel.size === 1 && sel.has(key);
+      sel.clear();
+      if (!only) sel.add(key);
+    } else {
+      if (hasK) sel.clear();
+      if (sel.has(key)) sel.delete(key);
+      else sel.add(key);
+    }
+    this.selChanged();
+  };
+
+  App.boxSelect = function (box) {
+    const M = this.M;
+    const x0 = Math.min(box.a.x, box.b.x), x1 = Math.max(box.a.x, box.b.x);
+    const y0 = Math.min(box.a.y, box.b.y), y1 = Math.max(box.a.y, box.b.y);
+    const crossing = box.b.x < box.a.x;
+    const inside = (q) => q.x >= x0 && q.x <= x1 && q.y >= y0 && q.y <= y1;
+    const segHits = (p, q) => {
+      if (inside(p) || inside(q)) return true;
+      const c = [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
+      for (let i = 0; i < 4; i++) {
+        const a = c[i], b = c[(i + 1) % 4];
+        const d1 = G.cross(G.sub(q, p), G.sub(a, p)), d2 = G.cross(G.sub(q, p), G.sub(b, p));
+        const d3 = G.cross(G.sub(b, a), G.sub(p, a)), d4 = G.cross(G.sub(b, a), G.sub(q, a));
+        if (d1 * d2 <= 0 && d3 * d4 <= 0) return true;
+      }
+      return false;
+    };
+    if ([...this.sel].some((k) => k[0] === 'k')) this.sel.clear();
+    for (const e of M.entities.values()) {
+      if (e.axis) continue;
+      let hit;
+      if (e.type === 'line') {
+        const p = R.toS(M.pt(e.p1)), q = R.toS(M.pt(e.p2));
+        hit = crossing ? segHits(p, q) : inside(p) && inside(q);
+      } else {
+        const o = R.toS(M.pt(e.c)), r = e.r * this.view.s;
+        if (crossing) {
+          const nx = Math.max(x0, Math.min(o.x, x1)), ny = Math.max(y0, Math.min(o.y, y1));
+          const near = Math.hypot(nx - o.x, ny - o.y);
+          const far = Math.max(...[[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(([x, y]) => Math.hypot(x - o.x, y - o.y)));
+          hit = near <= r && far >= r;
+        } else hit = o.x - r >= x0 && o.x + r <= x1 && o.y - r >= y0 && o.y + r <= y1;
+      }
+      if (hit) this.sel.add('e:' + e.id);
+    }
+    for (const p of M.points.values()) if (p.standalone && inside(R.toS(p))) this.sel.add('p:' + p.id);
+    this.selChanged();
+  };
+
+  App.selectAll = function () {
+    if (this.toolId !== 'select') this.setTool('select');
+    this.sel.clear();
+    for (const e of this.M.userEntities()) this.sel.add('e:' + e.id);
+    for (const p of this.M.points.values()) if (p.standalone) this.sel.add('p:' + p.id);
+    this.selChanged();
+  };
+
+  /** everything connected to an entity through shared points */
+  App.selectChain = function (eid) {
+    const M = this.M, start = M.ent(eid);
+    if (!start || start.axis) return;
+    const seen = new Set([eid]), stack = [start];
+    while (stack.length) {
+      const e = stack.pop();
+      const pts = M.entityPoints(e);
+      for (const f of M.entities.values()) {
+        if (f.axis || seen.has(f.id)) continue;
+        if (M.entityPoints(f).some((p) => pts.includes(p) && p !== 'O')) { seen.add(f.id); stack.push(f); }
+      }
+    }
+    if ([...this.sel].some((k) => k[0] === 'k')) this.sel.clear();
+    for (const id of seen) this.sel.add('e:' + id);
+    this.selChanged();
+  };
+
+  /** the selection split by kind */
+  App.selParts = function () {
+    const M = this.M, P = [], L = [], C = [], K = [];
+    for (const k of this.sel) {
+      const id = k.slice(2);
+      if (k[0] === 'p' && M.pt(id)) P.push(id);
+      else if (k[0] === 'e') {
+        const e = M.ent(id);
+        if (e) (e.type === 'line' ? L : C).push(e);
+      } else if (k[0] === 'k' && M.con(id)) K.push(M.con(id));
+    }
+    return { P, L, C, K };
+  };
+
+  /**
+   * The coincidences a selection is about: at selected points, at the ends of one selected
+   * shape, or where two selected shapes meet.
+   */
+  App.selJoints = function () {
+    const M = this.M, keys = [...this.sel], out = [];
+    if (keys.some((k) => k[0] === 'k')) return out;
+    const add = (c) => { if (c && !out.some((x) => x.id === c.id)) out.push(c); };
+    const pts = keys.filter((k) => k[0] === 'p').map((k) => k.slice(2));
+    const ents = keys.filter((k) => k[0] === 'e').map((k) => M.ent(k.slice(2))).filter((e) => e && !e.axis);
+    for (const p of pts) add(M.joint(p));
+    if (!ents.length || ents.length > 2) return out;
+    const last = ents[ents.length - 1];
+    for (const p of M.entityPoints(last)) {
+      if (pts.includes(p) || !ents.every((e) => M.entityPoints(e).includes(p))) continue;
+      const n = M.endsAt(p).length, origin = p === 'O';
+      if (origin || (ents.length === 2 && n === 2)) add(M.joint(p));
+      if (origin ? n > 1 : ents.length === 1 || n > 2) add(M.joint(p, last.id));
+    }
+    return out;
+  };
+
+  /* ---------- relations ---------- */
+
+  /** relations that make sense for the current selection */
+  App.relationOptions = function () {
+    const M = this.M, { P, L, C, K } = this.selParts();
+    if (K.length || (!P.length && !L.length && !C.length)) return [];
+    const out = [];
+    const add = (id, label, icon, specs, extra) => out.push(Object.assign({ id, label, icon, specs }, extra || {}));
+    const nP = P.length, nL = L.length, nC = C.length;
+    const onlyL = nL > 0 && !nP && !nC, onlyP = nP > 0 && !nL && !nC, onlyC = nC > 0 && !nP && !nL;
+    const userL = L.filter((l) => !l.axis);
+    const allUser = userL.length === nL;
+    const hv = (type, l) => ({ type, a: l.p1, b: l.p2, ent: l.id });
+
+    if (onlyL && allUser) {
+      add('horizontal', 'אופקי', 'horizontal', L.map((l) => hv('horizontal', l)), { key: 'H' });
+      add('vertical', 'אנכי', 'vertical', L.map((l) => hv('vertical', l)), { key: 'V' });
+    } else if (onlyP && nP >= 2) {
+      add('horizontal', 'אופקי', 'horizontal', P.slice(1).map((p) => ({ type: 'horizontal', a: P[0], b: p })), { key: 'H' });
+      add('vertical', 'אנכי', 'vertical', P.slice(1).map((p) => ({ type: 'vertical', a: P[0], b: p })), { key: 'V' });
+    }
+    if (onlyL && nL === 2) {
+      const [a, b] = L;
+      if (a.axis && b.axis) { /* the axes are already perpendicular */ }
+      else if (a.axis || b.axis) {
+        const ax = a.axis ? a : b, l = a.axis ? b : a;
+        const along = ax.axis === 'x' ? 'horizontal' : 'vertical', across = ax.axis === 'x' ? 'vertical' : 'horizontal';
+        add('parallel', 'מקבילים', 'parallel', [hv(along, l)]);
+        add('perpendicular', 'מאונכים', 'perpendicular', [hv(across, l)]);
+      } else {
+        add('parallel', 'מקבילים', 'parallel', [M.relSpec('parallel', a, b)]);
+        add('perpendicular', 'מאונכים', 'perpendicular', [M.relSpec('perpendicular', a, b)]);
+      }
+      if (!a.axis || !b.axis) add('collinear', 'מתלכדים', 'collinear', [M.relSpec('collinear', a, b)]);
+    } else if (onlyL && nL > 2 && allUser) {
+      add('parallel', 'מקבילים', 'parallel', L.slice(1).map((l) => M.relSpec('parallel', L[0], l)));
+      add('collinear', 'מתלכדים', 'collinear', L.slice(1).map((l) => M.relSpec('collinear', L[0], l)));
+    }
+    if (onlyL && allUser && nL >= 2) add('equal', 'שווים', 'equal', L.slice(1).map((l) => ({ type: 'equalLength', l1: L[0].id, l2: l.id })), { key: 'E' });
+    if (onlyC && nC >= 2) add('equal', 'שווים', 'equal', C.slice(1).map((c) => ({ type: 'equalRadius', e1: C[0].id, e2: c.id })), { key: 'E' });
+    if (!nP && nL === 1 && nC === 1) add('tangent', 'משיק', 'tangent', [M.relSpec('tangentLC', L[0], C[0])]);
+    if (onlyC && nC === 2) add('tangent', 'משיקים', 'tangent', [M.relSpec('tangentCC', C[0], C[1])]);
+    if (nP === 1 && nL === 1 && !nC && !L[0].axis && P[0] !== L[0].p1 && P[0] !== L[0].p2) {
+      add('midpoint', 'אמצע', 'midpoint', [{ type: 'midpoint', p: P[0], l: L[0].id }]);
+    }
+    if (nP >= 1 && nL + nC === 1) {
+      const e = L[0] || C[0];
+      const ps = P.filter((p) => (e.type === 'line' ? p !== e.p1 && p !== e.p2 : p !== e.c));
+      if (ps.length) {
+        const label = e.type === 'line' ? (e.axis ? 'על הציר' : 'על הקו') : 'על המעגל';
+        add('onCurve', label, 'onCurve', ps.map((p) => (e.type === 'line' ? { type: 'pointOnLine', p, l: e.id } : { type: 'pointOnCircle', p, e: e.id })));
+      }
+    }
+    if (onlyP && nP === 2 && M.canMerge(P[0], P[1])) add('coincident', 'התלכדות', 'coincident', null, { merge: [P[0], P[1], 'mid'] });
+    if (nP === 1 && nC === 1 && !nL && P[0] !== C[0].c && M.canMerge(P[0], C[0].c)) add('coincident', 'במרכז', 'coincident', null, { merge: [P[0], C[0].c, 'b'] });
+    if (onlyC && nC === 2 && C[0].c !== C[1].c && M.canMerge(C[0].c, C[1].c)) add('coincident', 'מרכז משותף', 'coincident', null, { merge: [C[0].c, C[1].c, 'a'] });
+    return out;
+  };
+
+  /** where a merged point should sit: keep whichever is already pinned down */
+  App.mergePos = function (a, b, dflt) {
+    const d = this.A ? this.A.pointDet : new Map();
+    if (d.get(a) && !d.get(b)) return 'a';
+    if (d.get(b) && !d.get(a)) return 'b';
+    return dflt || 'mid';
+  };
+
+  App.applyOption = function (opt) {
+    if (!opt) return;
+    const M = this.M, from = M.snapshot();
+    const results = [];
+    if (opt.merge) {
+      const [a, b, pos] = opt.merge;
+      results.push(M.tryMerge(a, b, this.mergePos(a, b, pos)));
+    } else {
+      for (const spec of opt.specs) if (spec) results.push(M.tryAdd(spec));
+    }
+    const ok = this.report(results, opt.label);
+    if (ok) {
+      this.tweenFrom(from);
+      this.sel.clear();
+      this.commit();
+    } else this.render();
+  };
+
+  App.applyRelation = function (id) {
+    this.applyOption(this.relationOptions().find((o) => o.id === id));
+  };
+
+  /** explain the outcome of validated operations; true if anything changed */
+  App.report = function (results, label) {
+    const n = (s) => results.filter((r) => r.status === s).length;
+    const ok = n('ok') + n('replaced'), red = n('redundant'), bad = n('conflict') + n('invalid');
+    const q = label ? '«' + label + '» ' : '';
+    if (!ok) {
+      if (bad) this.toast('אי אפשר: ' + q + 'סותר את האילוצים והמידות שכבר בשרטוט', 'warn');
+      else if (red) this.toast('אין צורך: ' + q + 'כבר נובע מהאילוצים שבשרטוט', 'info');
+      return false;
+    }
+    if (bad) this.toast('חלק מהאילוצים נוספו, וחלק סותרים את מה שכבר בשרטוט', 'warn');
+    const removed = [];
+    for (const r of results) for (const x of r.removed || []) if (x) removed.push(x);
+    const gone = removed.filter((x) => x.removed).map((x) => NAMES[x.c.type] || 'אילוץ');
+    const conv = removed.filter((x) => x.converted);
+    if (gone.length) this.toast('הוסר «' + [...new Set(gone)].join('», «') + '»: הוא נובע עכשיו מהאילוצים האחרים', 'info');
+    if (conv.length) this.toast(conv.length > 1 ? 'כמה מידות הפכו למדידות: הן נקבעות עכשיו מהאילוצים' : 'מידה הפכה למדידה: היא נקבעת עכשיו מהאילוצים', 'info');
+    return true;
+  };
+
+  /** a dragged point was dropped on a point or a curve */
+  App.dropRelation = function (pid, inf) {
+    const M = this.M;
+    if (!M.pt(pid) || !inf || !inf.snap) return;
+    const from = M.snapshot();
+    let r = null, label = '';
+    if (inf.snap.kind === 'point') {
+      if (!M.canMerge(pid, inf.snap.id)) return;
+      r = M.tryMerge(pid, inf.snap.id, 'b');
+      label = 'התלכדות';
+    } else if (inf.snap.kind === 'curve') {
+      const e = M.ent(inf.snap.e);
+      if (!e) return;
+      if (e.type === 'line') {
+        if (pid === e.p1 || pid === e.p2) return;
+        r = M.tryAdd({ type: 'pointOnLine', p: pid, l: e.id });
+        label = e.axis ? 'על הציר' : 'על הקו';
+      } else {
+        if (pid === e.c) return;
+        r = M.tryAdd({ type: 'pointOnCircle', p: pid, e: e.id });
+        label = 'על המעגל';
+      }
+    }
+    if (!r) return;
+    if (this.report([r], label)) {
+      this.tweenFrom(from);
+      this.commit();
+    }
+  };
+
+  /* ---------- dimensions ---------- */
+
+  App.addDimension = function (spec, off) {
+    const r = this.M.addDim(spec, off, true);
+    this.sel = new Set(['k:' + r.c.id]);
+    this.commit();
+    if (r.status === 'implied') this.toast('שימו לב: הערך הזה כבר נקבע על ידי האילוצים, לכן הוא מוצג כמדידה', 'info');
+    UI().focusDim(r.c.id, this.lastPointerType !== 'touch');
+  };
+
+  App.dimLimits = function (c) {
+    if (c.kind === 'angle') return { min: 0, max: 180, msg: 'זווית צריכה להיות בין 0° ל־180°' };
+    return { min: 0, max: 1e6, msg: 'המידה צריכה להיות מספר חיובי' };
+  };
+
+  App.setDimValue = function (cid, v) {
+    const M = this.M, c = M.con(cid);
+    if (!c || c.type !== 'dim') return false;
+    const lim = this.dimLimits(c);
+    if (!isFinite(v) || v <= lim.min || v >= lim.max) { this.toast(lim.msg, 'warn'); return false; }
+    if (!c.driving && this.implied.has(c.id)) {
+      this.toast('הערך הזה נקבע על ידי האילוצים, לכן אי אפשר לנעול אותו. מחקו אילוץ אחר כדי לשחרר אותו', 'warn');
+      return false;
+    }
+    if (c.driving && Math.abs(c.value - v) < 1e-12) return true;
+    const from = M.snapshot(), seen = this.viewState(), frame = R.frame();
+    const k = c.driving || c.kind === 'angle' ? 1 : this.adoptScale(M.dimValue(c), v);
+    if (M.setDim(c, v).status !== 'ok') {
+      if (k !== 1) { M.scale(1 / k); Object.assign(this.view, seen); }
+      this.toast('הצורה לא יכולה לקבל את הערך הזה עם האילוצים הקיימים', 'warn');
+      this.render();
+      return false;
+    }
+    this.scaleAdopted(k);
+    this.refit(frame);
+    this.tweenFrom(from, seen);
+    this.commit({ view: seen });
+    return true;
+  };
+
+  /**
+   * The first length in a drawing sets its scale: typing 5 on a side drawn 70 long
+   * resizes everything, view included, so the drawing keeps its shape and only the
+   * numbers change. Returns the factor (1 when nothing was resized).
+   */
+  App.adoptScale = function (now, v) {
+    const M = this.M, V = this.view, k = v / now;
+    if (this.challenge || !(now > 1e-6) || (k > 0.4 && k < 2.5) || M.hasScale()) return 1;
+    M.scale(k);
+    V.cx *= k;
+    V.cy *= k;
+    V.s = this.clampZoom(V.s / k);
+    return k;
+  };
+  App.scaleAdopted = function (k) {
+    if (k === 1) return;
+    this.traces.clear();
+    if (this.M.userEntities().length > 1) this.toast('האורך הראשון קבע את קנה המידה של כל השרטוט', 'info');
+  };
+
+  /** a typed size pushed the drawing off the screen, or shrank it to a speck: fit the view again */
+  App.refit = function (before) {
+    const now = R.frame(16);
+    if (before.seen && (!now.seen || (now.span < 0.2 && now.span < before.span * 0.6))) this.fitView();
+  };
+
+  /* ---------- typed lengths and radii ---------- */
+
+  /** the length dimension of a segment, or the radius/diameter dimension of a circle */
+  App.sizeDim = function (e) {
+    let found = null;
+    for (const c of this.M.constraints.values()) {
+      if (c.type !== 'dim') continue;
+      const hit = e.type === 'line'
+        ? c.kind === 'dist' && ((c.a === e.p1 && c.b === e.p2) || (c.a === e.p2 && c.b === e.p1))
+        : (c.kind === 'radius' || c.kind === 'diameter') && c.e === e.id;
+      if (hit && (!found || c.driving)) found = c;
+    }
+    return found;
+  };
+
+  /** is this length or radius already settled by the rest of the sketch? */
+  App.sizeSettled = function (e) {
+    const M = this.M, c = this.sizeDim(e);
+    if (c) return !c.driving && this.implied.has(c.id);
+    const spec = M.dimSpec([{ t: 'e', id: e.id }]);
+    if (!spec) return true;
+    const probe = Object.assign({ id: '__size', type: 'dim', driving: true, off: { x: 0, y: 0 } }, spec);
+    probe.value = M.dimValue(probe);
+    M.constraints.set(probe.id, probe);
+    try { return (S.dependents(M, [...M.constraints.keys()]).get(probe.id) || 0) > 0; }
+    finally { M.constraints.delete(probe.id); }
+  };
+
+  /** where a new length label goes: outside the shape, clear of the line */
+  App.sizeOff = function (e) {
+    const M = this.M, s = this.view.s || 1;
+    if (e.type === 'circle') { const k = (e.r + 24 / s) * Math.SQRT1_2; return { x: -k, y: k }; }
+    const a = M.pt(e.p1), b = M.pt(e.p2), m = G.mid(a, b), u = G.norm(G.sub(b, a));
+    const n = { x: -u.y, y: u.x };
+    const lp = (this.loops || M.loops()).find((l) => l.edges.includes(e.id));
+    const ids = lp ? lp.pts : [...T.visiblePointIds(M)].filter((id) => id !== 'O');
+    const pts = ids.map((id) => M.pt(id)).filter(Boolean);
+    const c = pts.length ? { x: pts.reduce((t, p) => t + p.x, 0) / pts.length, y: pts.reduce((t, p) => t + p.y, 0) / pts.length } : m;
+    let side = G.dot(n, G.sub(m, c));
+    if (Math.abs(side) < 1e-6 * G.dist(a, b)) side = n.y > 0 || (n.y === 0 && n.x > 0) ? -1 : 1; // on its own: below, or to the left
+    const k = (36 / s) * Math.sign(side), len = G.dist(a, b);
+    // constraint icons sit close to the line; slide the label along it if one is in the way
+    const sa = R.toS(a), px = len * s, su = { x: u.x, y: -u.y };
+    const icons = (R.hits.badges || [])
+      .filter((q) => !q.cid.startsWith('j:')) // those come and go with the selection
+      .map((q) => { const v = { x: q.x - sa.x, y: q.y - sa.y }; return { t: (v.x * su.x + v.y * su.y) / px, d: Math.abs(v.x * su.y - v.y * su.x) }; })
+      .filter((q) => q.d < 26 && q.t > -0.1 && q.t < 1.1);
+    const gap = (t) => icons.reduce((g, q) => Math.min(g, Math.abs(q.t - t)), 1), need = Math.max(0.14, 34 / px);
+    const spots = [0.5, 0.28, 0.72];
+    const t = spots.find((q) => gap(q) >= need) || spots.reduce((x, y) => (gap(y) > gap(x) + 0.02 ? y : x));
+    return { x: n.x * k + u.x * (t - 0.5) * len, y: n.y * k + u.y * (t - 0.5) * len };
+  };
+
+  /** lock every given segment to the same length, or circles to the same radius: all of them, or nothing changes */
+  App.setSize = function (ids, v, asDiameter) {
+    const M = this.M;
+    const ents = ids.map((id) => M.ent(id)).filter((e) => e && !e.axis);
+    if (!ents.length) return false;
+    if (!isFinite(v) || v <= 0 || v >= 1e6) { this.toast('המידה צריכה להיות מספר חיובי', 'warn'); return false; }
+    const circle = ents[0].type === 'circle', size = circle && asDiameter ? v / 2 : v;
+    const sizeOf = (e) => (circle ? e.r : M.len(e));
+    const before = M.toJSON(), from = M.snapshot(), seen = this.viewState(), frame = R.frame();
+    const mean = ents.reduce((t, e) => t + sizeOf(e), 0) / ents.length;
+    const k = this.adoptScale(mean, size);
+    let changed = k !== 1;
+    const set = [], fresh = [];
+    for (const e of ents) {
+      const old = this.sizeDim(e);
+      const c = old || M.addDim(M.dimSpec([{ t: 'e', id: e.id }]), null, true).c;
+      const to = c.kind === 'diameter' ? size * 2 : size;
+      if (c.driving) { if (Math.abs(c.value - to) > 1e-9) changed = true; }
+      else if (M.canDrive(c)) {
+        c.driving = true;
+        changed = true;
+        if (!old) fresh.push({ c, e });
+      } else {
+        // it follows from the others, so it needs no label; its size is checked below
+        if (!old) M.removeConstraint(c.id);
+        continue;
+      }
+      set.push({ c, v: to });
+    }
+    const ok = (!set.length || M.setDims(set).status === 'ok') && ents.every((e) => Math.abs(sizeOf(e) - size) < 1e-6 * Math.max(1, size));
+    if (!ok || !changed) {
+      M.load(before);
+      Object.assign(this.view, seen);
+      const what = circle ? 'הרדיוס' : 'האורך';
+      if (!ok && !set.length) this.toast(what + ' כבר נקבע על ידי האילוצים והמידות האחרות. כדי לשנות אותו, שנו אחד מהם', 'info');
+      else if (!ok && ents.length > 1) this.toast(what + ' הזה לא אפשרי לכל הצורות יחד. השרטוט לא השתנה', 'warn');
+      else if (!ok) this.toast('הצורה לא יכולה לקבל את הערך הזה עם האילוצים הקיימים', 'warn');
+      this.render();
+      return ok;
+    }
+    this.scaleAdopted(k);
+    this.refit(frame);
+    if (fresh.length) {
+      // place the new labels around the finished shape
+      this.anim = null;
+      R.draw();
+      for (const x of fresh) x.c.off = this.sizeOff(x.e);
+    }
+    this.tweenFrom(from, seen);
+    this.commit({ view: seen });
+    return true;
+  };
+
+  App.setDriving = function (cid, on) {
+    const M = this.M, c = M.con(cid);
+    if (!c || c.type !== 'dim' || !!c.driving === !!on) return;
+    if (on) {
+      if (this.implied.has(c.id)) { this.toast('הערך הזה נקבע על ידי האילוצים, לכן הוא יכול להיות רק מדידה', 'info'); return; }
+      c.value = M.dimValue(c);
+      c.driving = true;
+    } else c.driving = false;
+    this.commit();
+  };
+
+  App.flipRadius = function (cid, kind) {
+    const c = this.M.con(cid);
+    if (!c || (c.kind !== 'radius' && c.kind !== 'diameter') || c.kind === kind) return;
+    c.value = kind === 'diameter' ? c.value * 2 : c.value / 2;
+    c.kind = kind;
+    this.commit();
+  };
+
+  App.dimName = function (c) {
+    if (c.kind === 'dist') return c.ent ? 'אורך הקטע' : 'מרחק';
+    return DIM_NAMES[c.kind] || 'מידה';
+  };
+
+  /* ---------- editing ---------- */
+
+  App.deleteSelection = function () {
+    const M = this.M;
+    if (!this.sel.size) return;
+    let n = 0;
+    const keys = [...this.sel];
+    if (keys.length === 1 && keys[0][0] === 'k') { this.deleteConstraint(keys[0].slice(2)); return; }
+    for (const k of keys) {
+      const e = k[0] === 'e' ? M.ent(k.slice(2)) : null;
+      if (e && !e.axis) { M.entities.delete(e.id); n++; }
+    }
+    for (const k of keys) {
+      const p = k[0] === 'p' ? M.pt(k.slice(2)) : null;
+      if (p && (!p.fixed || p.standalone)) { M.removePoint(p.id); n++; }
+    }
+    if (!n) { this.toast('את הצירים ואת ראשית הצירים אי אפשר למחוק', 'info'); return; }
+    M.gc();
+    this.sel.clear();
+    this.commit();
+  };
+
+  App.deleteConstraint = function (cid) {
+    const M = this.M, c = M.con(cid);
+    if (!c) return;
+    const joint = c.type === 'coincident', dof = this.A.dof, shape = joint && M.endsAt(c.p).length > 0;
+    M.removeConstraint(cid);
+    this.sel.delete('k:' + cid);
+    if (joint && !c.ent) this.sel.delete('p:' + c.p);
+    if (this.hover === 'k:' + cid) this.hover = null;
+    this.commit();
+    if (!joint) return;
+    // nothing moves when points are separated, so say what changed
+    if (this.A.dof <= dof) this.toast('ההתלכדות נמחקה, אבל אילוצים אחרים עדיין מחזיקים את הנקודות יחד', 'info');
+    else if (c.p === 'O' && !c.ent) this.toast((shape ? 'הצורה' : 'הנקודה') + ' שוחררה מראשית הצירים. עכשיו אפשר לגרור אותה', 'ok');
+    else this.toast('הנקודות נפרדו. עכשיו אפשר לגרור אחת מהן הצידה', 'ok');
+  };
+
+  App.toggleAux = function () {
+    const ents = this.selParts().L.concat(this.selParts().C).filter((e) => !e.axis);
+    if (!ents.length) return;
+    const on = !ents.every((e) => e.aux);
+    for (const e of ents) { if (on) e.aux = true; else delete e.aux; }
+    this.commit();
+  };
+
+  App.toggleTrace = function () {
+    const { P } = this.selParts();
+    if (P.length !== 1) return;
+    const p = this.M.pt(P[0]);
+    if (!p || p.fixed) return;
+    if (p.trace) { delete p.trace; this.traces.delete(p.id); }
+    else { p.trace = true; this.toast('עקבות פעילים: גררו את השרטוט, והנקודה תצייר את המסלול שלה', 'info'); }
+    this.commit();
+  };
+
+  App.clearTraces = function () {
+    this.traces.clear();
+    this.render();
+  };
+
+  /** the thing that a "fix" would lock: {p} or {e}, or null */
+  App.fixTarget = function () {
+    const { P, L, C, K } = this.selParts();
+    if (K.length || P.length + L.length + C.length !== 1) return null;
+    if (P.length) { const p = this.M.pt(P[0]); return p && !p.fixed ? { p: p.id } : null; }
+    const e = L[0] || C[0];
+    return e && !e.axis ? { e: e.id } : null;
+  };
+  App.fixOf = function (t) {
+    if (!t) return null;
+    for (const c of this.M.constraints.values()) if (c.type === 'fix' && ((t.p && c.p === t.p) || (t.e && c.e === t.e))) return c;
+    return null;
+  };
+  App.toggleFix = function () {
+    const t = this.fixTarget();
+    if (!t) return;
+    const old = this.fixOf(t);
+    if (old) { this.M.removeConstraint(old.id); this.commit(); return; }
+    const r = this.M.tryFix(t, this.A);
+    if (r.status === 'redundant') { this.toast('אין צורך: זה כבר נקבע לגמרי על ידי האילוצים', 'info'); return; }
+    this.report([r], 'קיבוע');
+    this.commit();
+  };
+
+  /* ---------- dragging ---------- */
+
+  App.beginDrag = function () {
+    this.dragging = true;
+    this.dragStart = this.M.snapshot();
+    this.updateCursor();
+    UI().update();
+  };
+
+  App.dragStep = function (fn) {
+    const M = this.M;
+    const before = M.snapshot();
+    const opts = fn() || {};
+    const targets = new Map();
+    for (const id of opts.drag || []) { const p = M.pt(id); if (p) targets.set(id, [p.x, p.y]); }
+    for (const id of opts.dragR || []) { const e = M.ent(id); if (e) targets.set(id, [e.r]); }
+    let ok = false;
+    for (const t of [1, 0.5, 0.25]) {
+      if (t < 1) {
+        M.restore(before);
+        for (const [id, v] of targets) {
+          const b = before.get(id);
+          if (!b) continue;
+          const p = M.pt(id);
+          if (p) { p.x = b[0] + (v[0] - b[0]) * t; p.y = b[1] + (v[1] - b[1]) * t; }
+          else { const e = M.ent(id); if (e) e.r = b[0] + (v[0] - b[0]) * t; }
+        }
+      }
+      const r = S.solve(M, { drag: opts.drag, dragR: opts.dragR, maxIter: 40 });
+      if (r.ok && !M.collapsed()) { ok = true; break; }
+    }
+    if (!ok) M.restore(before);
+    else this.afterMotion(before);
+    this.requestRender();
+    this.scheduleLive();
+  };
+
+  App.afterMotion = function (before) {
+    const minStep = 1.2 / this.view.s;
+    for (const p of this.M.points.values()) {
+      const b = before.get(p.id);
+      if (!b) continue;
+      const d = Math.hypot(p.x - b[0], p.y - b[1]);
+      if (d > 1e-9) this.travel.set(p.id, (this.travel.get(p.id) || 0) + d);
+      if (p.trace) {
+        let tr = this.traces.get(p.id);
+        if (!tr) { tr = [{ x: b[0], y: b[1] }]; this.traces.set(p.id, tr); }
+        const last = tr[tr.length - 1];
+        if (Math.hypot(p.x - last.x, p.y - last.y) >= minStep) tr.push({ x: p.x, y: p.y });
+        if (tr.length > 6000) tr.splice(0, tr.length - 6000);
+      }
+    }
+  };
+
+  App.endDrag = function () {
+    if (!this.dragging) return;
+    this.dragging = false;
+    this.updateCursor();
+    this.commit();
+  };
+
+  App.cancelDrag = function () {
+    if (!this.dragging) return;
+    this.M.restore(this.dragStart);
+    this.dragging = false;
+    if (this.tool && this.tool.id === 'select') this.tool.st = null;
+    this.snapVis = null;
+    this.boxVis = null;
+    this.updateCursor();
+    this.analyze();
+    UI().update();
+    this.render();
+  };
+
+  App.scheduleLive = function () {
+    if (this._liveT) return;
+    this._liveT = setTimeout(() => {
+      this._liveT = 0;
+      this.checkChallenge();
+      UI().live();
+    }, 90);
+  };
+
+  /* ---------- view ---------- */
+
+  App.clampZoom = (s) => Math.max(1e-3, Math.min(1e4, s));
+  App.viewState = function () { const V = this.view; return { cx: V.cx, cy: V.cy, s: V.s }; };
+  App.viewMoved = function (v) { const V = this.view; return v.cx !== V.cx || v.cy !== V.cy || v.s !== V.s; };
+
+  App.defaultView = function () {
+    const V = this.view;
+    V.cx = 45;
+    V.cy = 30;
+    V.s = Math.max(0.5, Math.min(V.W || 600, V.H || 400) / 200);
+  };
+  App.fitView = function () {
+    if (this.M.isEmpty()) this.defaultView();
+    else R.fit(Math.min(80, Math.max(36, Math.min(this.view.W, this.view.H) * 0.12)));
+  };
+  App.zoomAt = function (spt, f) {
+    const V = this.view;
+    const w = R.toW(spt);
+    V.s = this.clampZoom(V.s * f);
+    const w2 = R.toW(spt);
+    V.cx += w.x - w2.x;
+    V.cy += w.y - w2.y;
+    this.render();
+  };
+  App.zoomBy = function (f) {
+    this.zoomAt({ x: this.view.W / 2, y: this.view.H / 2 }, f);
+  };
+
+  /* ---------- challenges ---------- */
+
+  App.findChallenge = (id) => MG.Challenges.list.find((c) => c.id === id) || null;
+
+  App.startChallenge = function (id) {
+    const def = this.findChallenge(id);
+    if (!def) return;
+    const hadWork = !this.M.isEmpty(), view = this.viewState();
+    this.setTool('select');
+    this.M.clear();
+    this.M.seq = this.seqHigh;
+    this.traces.clear();
+    this.travel.clear();
+    this.sel.clear();
+    const st = { ids: def.setup ? def.setup(this.M) || {} : {} };
+    const narrow = !!(window.matchMedia && matchMedia('(max-width: 640px)').matches);
+    this.challenge = { id, def, st, results: [], readout: '', celebrated: false, hint: false, collapsed: narrow };
+    this.challengeView();
+    this.commit({ silent: true, view });
+    if (hadWork) this.toast('השרטוט הקודם לא אבד: אפשר לחזור אליו עם ביטול (Ctrl+Z)', 'info');
+  };
+
+  App.challengeView = function () {
+    const ch = this.challenge;
+    if (ch && ch.def.view) {
+      const [cx, cy, size] = ch.def.view;
+      const V = this.view;
+      V.cx = cx;
+      V.cy = cy;
+      V.s = Math.max(0.3, Math.min(V.W, V.H) / size);
+    } else if (this.M.isEmpty()) this.defaultView();
+    else this.fitView();
+  };
+
+  App.exitChallenge = function () {
+    if (!this.challenge) return;
+    this.challenge = null;
+    this.save();
+    UI().update();
+  };
+
+  App.nextChallenge = function () {
+    const list = MG.Challenges.list;
+    const cur = this.challenge ? list.findIndex((c) => c.id === this.challenge.id) : -1;
+    for (let i = 1; i <= list.length; i++) {
+      const c = list[(cur + i) % list.length];
+      if (!this.progress[c.id]) return c.id;
+    }
+    return list[(cur + 1) % list.length].id;
+  };
+
+  App.checkChallenge = function () {
+    const ch = this.challenge;
+    if (!ch || !this.A) return;
+    const ctx = { M: this.M, A: this.A, st: ch.st, travel: this.travel, traces: this.traces };
+    let res;
+    try { res = ch.def.check(ctx).map(Boolean); } catch (e) { res = ch.def.goals.map(() => false); }
+    ch.results = res;
+    try { ch.readout = ch.def.readout ? ch.def.readout(ctx) || '' : ''; } catch (e) { ch.readout = ''; }
+    const all = res.length > 0 && res.every(Boolean);
+    if (all && !ch.celebrated && !this.dragging) {
+      ch.celebrated = true;
+      this.progress[ch.id] = true;
+      store.set(KEY_PROGRESS, this.progress);
+      clearTimeout(this._doneT);
+      this._doneT = setTimeout(() => { if (this.challenge === ch) UI().openModal('done'); }, 500);
+    }
+  };
+
+  /* ---------- files ---------- */
+
+  App.newSketch = function () {
+    if (this.M.isEmpty() && !this.challenge) { this.toast('הדף כבר ריק', 'info'); return; }
+    const view = this.viewState();
+    this.challenge = null;
+    this.setTool('select');
+    this.M.clear();
+    this.M.seq = this.seqHigh;
+    this.traces.clear();
+    this.sel.clear();
+    this.defaultView();
+    this.commit({ silent: true, view });
+    this.toast('דף חדש. אפשר לחזור לשרטוט הקודם עם ביטול (Ctrl+Z)', 'info');
+  };
+
+  App.openData = function (data) {
+    if (!data || data.app !== 'mehuga') { this.toast('הקובץ הזה אינו שרטוט של מחוגה', 'warn'); return; }
+    const view = this.viewState();
+    this.challenge = null;
+    this.setTool('select');
+    this.M.load(data);
+    this.M.seq = Math.max(this.M.seq, this.seqHigh);
+    S.solve(this.M, { maxIter: 60 });
+    this.traces.clear();
+    this.sel.clear();
+    this.fitView();
+    this.commit({ silent: true, view });
+    this.toast('השרטוט נפתח', 'ok');
+  };
+
+  App.openFile = function (file) {
+    if (!file) return;
+    if (file.size > 5e6) { this.toast('הקובץ גדול מדי', 'warn'); return; }
+    const rd = new FileReader();
+    rd.onload = () => {
+      let data = null;
+      try { data = JSON.parse(String(rd.result)); } catch (e) { data = null; }
+      this.openData(data);
+    };
+    rd.onerror = () => this.toast('לא הצלחתי לקרוא את הקובץ', 'warn');
+    rd.readAsText(file);
+  };
+
+  App.fileName = function (ext) {
+    const d = new Date();
+    const two = (n) => String(n).padStart(2, '0');
+    const base = this.challenge ? 'mehuga-' + this.challenge.id : 'mehuga';
+    return `${base}-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}.${ext}`;
+  };
+
+  App.canSave = function () { return !!this.downloads; };
+
+  App.saveFile = async function (filename, data) {
+    const dl = this.downloads;
+    if (dl === 'native') {
+      const blob = data instanceof Blob ? data : new Blob([data], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      return;
+    }
+    if (!dl) { this.toast('שמירת קבצים אינה זמינה כאן', 'warn'); return; }
+    try {
+      const r = await dl.save({ filename, data });
+      if (r && r.status === 'saved') this.toast('הקובץ נשמר', 'ok');
+    } catch (e) {
+      const code = e && e.code;
+      if (code === 'declined') return;
+      if (code === 'rate_limited') { this.toast('רגע, נסו שוב בעוד כמה שניות', 'info'); return; }
+      if (code === 'host_unavailable') this.toast('כאן אי אפשר לשמור קבצים. פתחו את הדף בדפדפן או במחשב', 'warn');
+      else this.toast('לא הצלחתי לשמור את הקובץ', 'warn');
+      if (code !== 'bad_request' && code !== 'too_large') { this.downloads = null; UI().update(); }
+    }
+  };
+
+  App.saveJSON = function () {
+    if (!this.canSave()) return;
+    return this.saveFile(this.fileName('json'), JSON.stringify(this.M.toJSON(), null, 1));
+  };
+  App.exportPNG = async function () {
+    if (!this.canSave()) return;
+    if (this.M.isEmpty()) { this.toast('אין עדיין מה לייצא', 'info'); return; }
+    const blob = await R.exportPNG();
+    if (blob) await this.saveFile(this.fileName('png'), blob);
+  };
+
+  App.initDownloads = async function () {
+    const cl = window.claude;
+    if (!cl || typeof cl.use !== 'function') { this.downloads = 'native'; UI().update(); return; }
+    this.downloads = null;
+    try { this.downloads = (await cl.use('downloads')) || null; } catch (e) { this.downloads = null; }
+    UI().update();
+  };
+
+  /* ---------- saving state ---------- */
+
+  App.state = function () {
+    const ch = this.challenge;
+    const V = this.view;
+    return {
+      v: 1,
+      sketch: this.M.toJSON(),
+      view: { cx: V.cx, cy: V.cy, s: V.s, m: Math.min(V.W, V.H) || 0 },
+      prefs: Object.assign({}, this.prefs),
+      challenge: ch ? { id: ch.id, st: ch.st, celebrated: ch.celebrated, collapsed: !!ch.collapsed } : null,
+    };
+  };
+
+  App.save = function () {
+    clearTimeout(this._saveT);
+    this._saveT = setTimeout(() => store.set(KEY_SAVE, this.state()), 350);
+  };
+
+  App.restoreState = function (st) {
+    if (!st || typeof st !== 'object' || !st.sketch || st.sketch.app !== 'mehuga') return false;
+    this.M.load(st.sketch);
+    S.solve(this.M, { maxIter: 60 });
+    if (st.prefs && typeof st.prefs === 'object') {
+      for (const k of Object.keys(this.prefs)) if (typeof st.prefs[k] === 'boolean') this.prefs[k] = st.prefs[k];
+    }
+    const c = st.challenge && this.findChallenge(st.challenge.id);
+    if (c) {
+      this.challenge = {
+        id: c.id, def: c, st: st.challenge.st && typeof st.challenge.st === 'object' ? st.challenge.st : { ids: {} },
+        results: [], readout: '', celebrated: !!st.challenge.celebrated, hint: false,
+        collapsed: !!st.challenge.collapsed || !!(window.matchMedia && matchMedia('(max-width: 640px)').matches),
+      };
+    }
+    const v = st.view;
+    if (v && [v.cx, v.cy, v.s].every((x) => typeof x === 'number' && isFinite(x)) && v.s > 0) {
+      this._restoredView = { cx: v.cx, cy: v.cy, s: this.clampZoom(v.s), m: typeof v.m === 'number' && v.m > 0 ? v.m : 0 };
+    }
+    return true;
+  };
+
+  App.loadSample = function () {
+    const view = this.viewState();
+    this.challenge = null;
+    this.setTool('select');
+    this.sample();
+    this.traces.clear();
+    this.sel.clear();
+    this.fitView();
+    this.commit({ silent: true, view });
+    this.toast('זהו שרטוט לדוגמה: גררו את הקודקוד הכחול, והמעגל יישאר חסום', 'info');
+  };
+
+  /** the first thing a new visitor sees: an inscribed circle to drag around */
+  App.sample = function () {
+    const M = this.M;
+    M.clear();
+    M.seq = Math.max(M.seq, this.seqHigh);
+    const A0 = M.pt('O'), B = M.addPoint(80, 0), C = M.addPoint(27, 54);
+    const lAB = M.addLine('O', B.id), lBC = M.addLine(B.id, C.id), lCA = M.addLine(C.id, 'O');
+    M.addConstraint({ type: 'horizontal', a: 'O', b: B.id, ent: lAB.id });
+    const a = G.dist(B, C), b = G.dist(C, A0), c = G.dist(A0, B), per = a + b + c;
+    const I = { x: (a * A0.x + b * B.x + c * C.x) / per, y: (a * A0.y + b * B.y + c * C.y) / per };
+    const r = (2 * Math.abs(G.polygonArea([A0, B, C]))) / per;
+    const ctr = M.addPoint(I.x, I.y);
+    const circ = M.addCircle(ctr.id, r);
+    for (const l of [lAB, lBC, lCA]) M.addConstraint(M.relSpec('tangentLC', l, circ));
+    M.addDim({ kind: 'dist', a: 'O', b: B.id, ent: lAB.id }, { x: 0, y: -12 });
+    M.addDim({ kind: 'radius', e: circ.id }, { x: -r * 0.7 - 16, y: r * 0.7 + 22 }, true);
+    S.solve(M, { maxIter: 60 });
+  };
+
+  /* ---------- theme ---------- */
+
+  App.applyTheme = function () {
+    const root = document.documentElement;
+    const t = root.getAttribute('data-theme');
+    const dark = t === 'dark' || (t !== 'light' && !!(window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches));
+    root.classList.toggle('dark', dark);
+    R.readColors();
+    if (R.canvas) this.render();
+  };
+
+  /* ---------- input ---------- */
+
+  const input = { pointers: new Map(), pan: null, pinch: null, space: false, ignore: false };
+  App.input = input;
+
+  function bindCanvas(cv) {
+    const spt = (e) => {
+      const r = cv.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
+    };
+    const mk = (e, button) => ({
+      spt: spt(e), button: button == null ? e.button : button, shift: e.shiftKey, alt: e.altKey,
+      ctrl: e.ctrlKey || e.metaKey, type: e.pointerType,
+    });
+    const pinchState = () => {
+      const [a, b] = [...input.pointers.values()];
+      return { mid: G.mid(a, b), d: Math.max(10, G.dist(a, b)) };
+    };
+
+    cv.addEventListener('pointerdown', (e) => {
+      App.lastPointerType = e.pointerType || 'mouse';
+      const ae = document.activeElement;
+      if (ae && ae !== document.body && ae !== cv && typeof ae.blur === 'function') ae.blur();
+      UI().closeMenu();
+      try { cv.setPointerCapture(e.pointerId); } catch (err) { /* not capturable */ }
+      input.pointers.set(e.pointerId, spt(e));
+      if (input.pointers.size === 2) {
+        App.cancelGesture();
+        const st = pinchState();
+        input.pinch = { mid: st.mid, d: st.d };
+        input.pan = null;
+        return;
+      }
+      if (input.pointers.size > 2) return;
+      if (e.button === 1 || e.button === 2 || (e.button === 0 && input.space)) {
+        input.pan = { at: spt(e), cx: App.view.cx, cy: App.view.cy };
+        App.updateCursor();
+        e.preventDefault();
+        return;
+      }
+      if (e.button !== 0) return;
+      App.lastClick = spt(e);
+      if (App.tool.down) App.tool.down(mk(e));
+    });
+
+    cv.addEventListener('pointermove', (e) => {
+      if (e.pointerType) App.lastPointerType = e.pointerType;
+      if (input.pointers.has(e.pointerId)) input.pointers.set(e.pointerId, spt(e));
+      if (input.pinch) {
+        if (input.pointers.size < 2) return;
+        const st = pinchState(), V = App.view;
+        const w = R.toW(input.pinch.mid);
+        V.s = App.clampZoom(V.s * (st.d / input.pinch.d));
+        const w2 = R.toW(st.mid);
+        V.cx += w.x - w2.x;
+        V.cy += w.y - w2.y;
+        input.pinch = st;
+        App.render();
+        return;
+      }
+      if (input.pan) {
+        const q = spt(e), V = App.view;
+        V.cx = input.pan.cx - (q.x - input.pan.at.x) / V.s;
+        V.cy = input.pan.cy + (q.y - input.pan.at.y) / V.s;
+        App.render();
+        return;
+      }
+      if (input.ignore) return;
+      if (e.pointerType === 'touch' && !input.pointers.has(e.pointerId)) return;
+      if (App.tool.move) App.tool.move(mk(e));
+    });
+
+    const finish = (e, cancelled) => {
+      const had = input.pointers.delete(e.pointerId);
+      if (input.pinch) {
+        if (input.pointers.size < 2) { input.pinch = null; input.ignore = input.pointers.size > 0; }
+        return;
+      }
+      if (input.pan) {
+        if (!input.pointers.size) { input.pan = null; App.updateCursor(); }
+        return;
+      }
+      if (input.ignore) { if (!input.pointers.size) input.ignore = false; return; }
+      if (!had) return;
+      if (cancelled) { App.cancelGesture(); return; }
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (App.tool.up) App.tool.up(mk(e, 0));
+    };
+    cv.addEventListener('pointerup', (e) => finish(e, false));
+    cv.addEventListener('pointercancel', (e) => finish(e, true));
+    cv.addEventListener('pointerleave', () => {
+      if (!input.pointers.size && App.toolId === 'select') App.setHover(null);
+    });
+    cv.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    cv.addEventListener('dblclick', (e) => {
+      const q = spt(e);
+      if (App.toolId === 'select') {
+        const key = T.pick(q);
+        if (key && key[0] === 'k') {
+          const c = App.M.con(key.slice(2));
+          if (c && c.type === 'dim') {
+            App.sel = new Set([key]);
+            App.selChanged();
+            UI().focusDim(c.id, true);
+          }
+        } else if (key && key[0] === 'e') App.selectChain(key.slice(2));
+        return;
+      }
+      if (App.tool.dbl) App.tool.dbl(mk(e));
+    });
+
+    cv.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const k = e.deltaMode === 1 ? 0.05 : e.deltaMode === 2 ? 1 : 0.0016;
+      App.zoomAt(spt(e), Math.exp(-e.deltaY * k));
+    }, { passive: false });
+  }
+
+  function bindKeys() {
+    window.addEventListener('keydown', (e) => {
+      const t = e.target;
+      const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+      if (UI().modalOpen()) {
+        if (e.key === 'Escape') { e.preventDefault(); UI().closeModal(); }
+        return;
+      }
+      if (UI().menuOpen() && e.key === 'Escape') { e.preventDefault(); UI().closeMenu(); return; }
+      if (typing) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod) {
+        if (e.code === 'KeyZ') { e.preventDefault(); if (e.shiftKey) App.redo(); else App.undo(); }
+        else if (e.code === 'KeyY') { e.preventDefault(); App.redo(); }
+        else if (e.code === 'KeyS') { e.preventDefault(); App.saveJSON(); }
+        else if (e.code === 'KeyO') { e.preventDefault(); UI().openFilePicker(); }
+        else if (e.code === 'KeyA') { e.preventDefault(); App.selectAll(); }
+        return;
+      }
+      if (e.altKey) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (!input.space) { input.space = true; App.updateCursor(); }
+        return;
+      }
+      // with a line selected, a typed number goes straight into its length field
+      if (App.toolId === 'select' && App.sel.size && /^[0-9.,]$/.test(e.key) && UI().focusSize()) return;
+      if (App.tool.key && App.tool.key(e)) { e.preventDefault(); return; }
+      if (e.key === 'Escape') { App.escape(); return; }
+      if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); App.deleteSelection(); return; }
+      if (App.toolId === 'regular' && ['+', '=', '-', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+        e.preventDefault();
+        UI().stepSides(e.key === '+' || e.key === '=' || e.key === 'ArrowUp' ? 1 : -1);
+        return;
+      }
+      const tool = TOOL_KEYS[e.code];
+      if (tool) { App.setTool(tool); return; }
+      if (e.code === 'KeyF') { App.fitView(); App.render(); return; }
+      const rel = { KeyH: 'horizontal', KeyV: 'vertical', KeyE: 'equal' }[e.code];
+      if (rel && App.toolId === 'select') App.applyRelation(rel);
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'Space') { input.space = false; App.updateCursor(); }
+    });
+    window.addEventListener('blur', () => { input.space = false; App.updateCursor(); });
+  }
+
+  /* ---------- boot ---------- */
+
+  function start(hot) {
+    const cv = document.getElementById('cv');
+    App.tool = T.tools.select;
+    UI().init();
+    App.applyTheme();
+    R.init(cv);
+    R.canvas = cv;
+    App.progress = store.get(KEY_PROGRESS) || {};
+    const restored = App.restoreState(hot && hot.sketch ? hot : null) || App.restoreState(store.get(KEY_SAVE));
+    if (!restored) App.sample();
+    if (App._restoredView) {
+      // same centre, zoom scaled to this screen so a sketch saved on a computer still fits a phone
+      const rv = App._restoredView, V = App.view, m = Math.min(V.W, V.H);
+      V.cx = rv.cx;
+      V.cy = rv.cy;
+      V.s = rv.m && m ? App.clampZoom(rv.s * m / rv.m) : rv.s;
+    } else if (App.challenge) App.challengeView();
+    else App.fitView();
+    App.setTool('select');
+    App.commit({ silent: true });
+    App.wasFull = App.isFull();
+
+    bindCanvas(cv);
+    bindKeys();
+    const stage = document.getElementById('stage');
+    const ro = new ResizeObserver(() => {
+      R.resize();
+      App.render();
+    });
+    ro.observe(stage);
+    new MutationObserver(() => App.applyTheme()).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    if (window.matchMedia) {
+      const mq = matchMedia('(prefers-color-scheme: dark)');
+      if (mq.addEventListener) mq.addEventListener('change', () => App.applyTheme());
+    }
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => App.render());
+    window.addEventListener('pagehide', () => store.set(KEY_SAVE, App.state()));
+    try { if (window.claude && window.claude.hot && window.claude.hot.snapshot) window.claude.hot.snapshot(() => App.state()); } catch (e) { /* no hot reload here */ }
+
+    if (!store.get(KEY_SEEN)) {
+      store.set(KEY_SEEN, 1);
+      UI().openModal('welcome');
+    } else if (!restored) {
+      App.toast('זהו שרטוט לדוגמה: גררו את הקודקוד הכחול, והמעגל יישאר חסום', 'info');
+    }
+    App.initDownloads();
+  }
+
+  App.boot = function () {
+    const hot = window.claude && window.claude.hot;
+    if (hot && typeof hot.ready === 'function') hot.ready((d) => start(d || {}));
+    else start((hot && hot.data) || {});
+  };
+})();

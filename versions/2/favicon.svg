@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+<style>
+.arc { fill: none; stroke: #c1121f; stroke-width: 2.6; stroke-linecap: round; }
+.leg { fill: none; stroke: #10131a; stroke-width: 2.8; stroke-linecap: round; }
+.hinge { fill: #ffffff; stroke: #10131a; stroke-width: 2.5; }
+.tip { fill: #c1121f; }
+@media (prefers-color-scheme: dark) {
+  .leg, .hinge { stroke: #eef1f5; }
+  .hinge { fill: #0f1217; }
+  .arc { stroke: #ff5a63; }
+  .tip { fill: #ff5a63; }
+}
+</style>
+<path class="arc" d="M6.2 22.6a12.4 12.4 0 0 0 19.6 0"/>
+<path class="leg" d="M16 7.6L9.4 27.2M16 7.6l6.6 19.6"/>
+<circle class="hinge" cx="16" cy="5.6" r="2.6"/>
+<circle class="tip" cx="22.6" cy="27.2" r="1.6"/>
+</svg>
