@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>השאלות בתוך האפליקציה</title>
+<style>
+body { margin: 0; padding: 12px; font: 14px/1.5 monospace; } iframe { border: 1px solid #999; } pre { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<!-- Answers every question and task in the app itself, wrong and then right, on a page of the size w × h:
+     tests/app.html?w=375&h=812 (a phone) · &grade=8 or &topic=kite · &seed=5. The list of problems is in window.found -->
+<pre id="log">…</pre>
+<iframe id="f"></iframe>
+<script>
+(async function () {
+  const P = new URLSearchParams(location.search), f = document.getElementById('f'), log = document.getElementById('log'), found = [], seed = +P.get('seed') || 1;
+  f.style.width = (+P.get('w') || 1280) + 'px';
+  f.style.height = (+P.get('h') || 800) + 'px';
+  await new Promise((ok) => { f.onload = ok; f.src = '../index.html'; });
+  const W = f.contentWindow, D = W.document, MG = W.MG, A = MG.App, L = MG.Lessons, $ = (id) => D.getElementById(id);
+  W.Storage.prototype.setItem = () => {}; // nothing of this is kept
+  W.onerror = (m) => { found.push('error: ' + m); };
+  A.learn = { grade: null, done: {} };
+  MG.Sound.enabled = false;
+  MG.Pages.close();
+  let n = 0, where = '';
+  const ok = (cond, what) => { n++; if (!cond) found.push(where + ': ' + what); };
+  for (const el of [D.querySelector('.bar'), D.querySelector('.rail')]) ok(el.scrollWidth <= el.clientWidth, `the page is too narrow for .${el.className}: ${el.scrollWidth} in ${el.clientWidth}`);
+  const card = () => $('chal'), said = () => A.lesson.said || {}, text = () => card().querySelector('.q-say').textContent;
+  /** is all of the figure in the part of the page that nothing covers? */
+  const clear = (when) => {
+    const pts = [...MG.Tools.visiblePointIds(A.M)].map((id) => MG.Render.toS(A.M.pt(id))), box = pts.map((p) => [p.x - 9, p.y - 9, p.x + 9, p.y + 9]);
+    for (const r of MG.Render.hits.dims.values()) box.push([r.x, r.y, r.x + r.w, r.y + r.h]);
+    for (const e of A.M.userEntities()) if (e.type === 'circle') { const c = MG.Render.toS(A.M.pt(e.c)), r = e.r * A.view.s; box.push([c.x - r, c.y - r, c.x + r, c.y + r]); }
+    const s = $('stage').getBoundingClientRect(), things = [['the card', card()], ['the bar', D.querySelector('.playbar')], ['חוגי', $('hugi')], ['the view bar', $('viewbar')], ['the words of חוגי', D.querySelector('.bubble')], ['the number of ways to move', $('status')]];
+    for (const [name, el] of things) {
+      if (!el || W.getComputedStyle(el).visibility === 'hidden') continue;
+      const r = el.getBoundingClientRect(), hit = Math.max(0, ...box.map((b) => Math.min(b[2] - r.left + s.left, r.right - s.left - b[0], b[3] - r.top + s.top, r.bottom - s.top - b[1])));
+      ok(hit < 7, `${name} covers ${hit.toFixed(0)}px of the figure ${when}`);
+    }
+    const dims = [...MG.Render.hits.dims.values()];
+    dims.forEach((a, k) => {
+      for (const b of dims.slice(k + 1)) ok(Math.min(a.x + a.w - b.x, b.x + b.w - a.x, a.y + a.h - b.y, b.y + b.h - a.y) < 2, 'two numbers cover each other ' + when);
+      for (const p of pts) ok(p.x < a.x - 1 || p.x > a.x + a.w + 1 || p.y < a.y - 1 || p.y > a.y + a.h + 1, 'a number covers a point ' + when);
+    });
+    ok(box.every((b) => b[0] > -2 && b[1] > -2 && b[2] < s.width + 2 && b[3] < s.height + 2), 'the figure goes off the page ' + when);
+  };
+  const lit = (what) => { const at = said().at; ok(!at || (A.focus && A.focus.size === new Set(at.split(' ').map((x) => A.lesson.ids[x])).size), `${what}: not all of "${at}" lights up`); };
+  const reload = () => {
+    const st = JSON.parse(JSON.stringify(A.state())), ask = A.lesson.def.ask, was = JSON.stringify(A.lesson.said);
+    ok(A.restoreState(st), 'can not be opened again');
+    A.commit({ silent: true });
+    ok(A.lesson && A.lesson.def.ask === ask && JSON.stringify(A.lesson.said) === was, 'comes back different');
+  };
+  const list = L.topics.filter((t) => (P.get('topic') ? t.id === P.get('topic') : !P.get('grade') || t.grade === P.get('grade')));
+  for (const t of list) for (let i = 0; i < t.items.length; i++) {
+    where = `${t.id} ${i + 1}`;
+    try {
+      A.startQuestion(t.id, i, seed);
+      const on = A.lesson, q = on.def, fig = !!q.fig;
+      ok(A.isFree() === false && !card().hidden, 'the card is not open');
+      ok(card().textContent.includes(q.ask), 'the question is not in the card');
+      if (q.fig) clear('at the start');
+      if (q.kind === 'num') {
+        ok(!!$('qIn'), 'there is no field');
+        A.answerNumber('');
+        ok(said().type === 'note' && !on.tries, 'an empty answer counts');
+        A.answerNumber('abc');
+        ok(said().type === 'note' && !on.tries, 'letters count as an answer');
+        A.answerNumber('9876');
+        ok(said().type === 'no' && on.tries === 1 && text().startsWith('עוד לא'), 'a wrong answer is not refused');
+        lit('wrong');
+      } else if (q.kind === 'choice') {
+        q.options.forEach((o, k) => { if (o.length > 1) { A.choose(k); ok(said().type === 'no' && said().say === o[1], 'a wrong option is not explained'); lit(o[0]); } });
+      } else if (q.kind === 'pick') {
+        for (const w in q.wrong || {}) if (on.ids[w] && on.ids[w] !== on.ids[q.want]) { ok(A.pickLine('e:' + on.ids[w]), 'a line can not be chosen'); ok(said().type === 'no', 'a wrong line is accepted'); lit(w); }
+      } else {
+        ok(card().querySelectorAll('.goals li').length === on.goals.length, 'the goals are not in the card');
+        A.checkTask(true);
+        ok(said().type === 'no' && on.tries === 1 && !!said().say, 'an empty task is accepted');
+      }
+      if (q.fig) clear('after a wrong answer');
+      reload();
+      for (let k = 0; k < q.checks.length; k++) { A.hint(); ok(said().type === 'hint' && said().say.length > 5, 'an empty hint'); lit('hint ' + (k + 1)); }
+      ok(!card().querySelector('[data-q-hint]') || q.checks.length === 0, 'there is still a hint after all of them');
+      const now = A.lesson;
+      if (q.kind === 'num') { A.answerNumber(' ' + MG.G.fmt(q.answer, 2) + ' ' + q.unit); }
+      else if (q.kind === 'choice') A.choose(now.def.options.findIndex((o) => o.length === 1));
+      else if (q.kind === 'pick') A.pickLine('e:' + now.ids[q.want]);
+      else { now.def.solve(A.M, now.ids); A.commit(); }
+      ok(now.done && said().type === 'ok' && text().startsWith('נכון!'), 'the right answer is not accepted: ' + (said().say || ''));
+      ok(!!card().querySelector('.ch-foot .btn'), 'nothing leads on');
+      if (q.fig && q.kind !== 'build') clear('after the right answer');
+      ok(A.answered(t.id)[i] === 1, 'the answer is not kept');
+      reload();
+    } catch (e) { found.push(where + ': ' + e.message + ' ' + String(e.stack).split('\n')[1]); }
+    if (i === 0) await new Promise((r) => setTimeout(r));
+  }
+  window.found = found;
+  window.checks = n;
+  log.textContent = `${n} checks, ${found.length} problems\n` + found.join('\n');
+})();
+</script>
+</body>
+</html>

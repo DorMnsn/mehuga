@@ -75,7 +75,7 @@
   }
   R.gridStep = () => niceStep(18 / App().view.s);
 
-  /** the box around the drawing (origin always included), with or without its measurements and trails */
+  /** the box around the drawing (and the origin, where there are axes), with or without its measurements and trails */
   R.bounds = function (labels) {
     const A = App(), M = A.M;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -96,7 +96,7 @@
       for (const tr of A.traces.values()) for (const p of tr) grow(p.x, p.y);
       if (A.mirror) { const r = Math.hypot(Math.max(-x0, x1), Math.max(-y0, y1)); grow(-r, -r); grow(r, r); }
     }
-    return { x0, y0, x1, y1 };
+    return isFinite(x0) ? { x0, y0, x1, y1 } : { x0: 0, y0: 0, x1: 0, y1: 0 };
   };
 
   /** fit everything in view */
@@ -230,7 +230,7 @@
       ctx.fillStyle = C.paper;
       ctx.fillRect(0, 0, V.W, V.H);
       if (A.prefs.grid && !clean) drawGrid(V);
-      if (!clean) drawAxes(A, V);
+      if (!clean && !M.isPlain) drawAxes(A, V);
     }
     if (A.props && MG.Props) MG.Props.draw(ctx, A.props, { S, s: V.s, M, V, C, K });
     const restore = applyTween(A, M);
@@ -251,6 +251,8 @@
     const dims = drawDims(A, M, clean);
     drawPoints(A, M, hi, clean);
     drawLabels(M);
+    const letters = A.lesson ? drawLetters(M, A.lesson.ids) : [];
+    if (scene) scene.labels = [...dims.values(), ...letters];
     if (!clean) {
       R.hits.dims = dims;
       R.hits.badges = [];
@@ -292,6 +294,7 @@
     };
     add(A.hover);
     for (const k of A.sel) add(k);
+    for (const id of A.focus || []) hi.add(id);
     return hi;
   }
 
@@ -504,10 +507,13 @@
       const col = st === 'sel' ? C.sel : plain;
       ctx.setLineDash([]);
       if (st) {
-        ctx.strokeStyle = C.glow;
+        const lit = A.focus && A.focus.has(e.id); // what an explanation speaks of is lit more than what is pointed at
+        ctx.strokeStyle = lit ? C.hover : C.glow;
+        ctx.globalAlpha = lit ? 0.55 : 1;
         ctx.lineWidth = 15;
         pathEntity(M, e);
         ctx.stroke();
+        ctx.globalAlpha = 1;
       }
       if (e.look === 'ladder' && e.type === 'line') { drawLadder(S(M.pt(e.p1)), S(M.pt(e.p2)), col); continue; }
       ctx.strokeStyle = col;
@@ -596,6 +602,30 @@
     ctx.restore();
   }
 
+  /** the letters that a question gives to its points: {A: point id, …} */
+  function drawLetters(M, ids) {
+    const out = [];
+    ctx.save();
+    ctx.font = font(600, 17 * K);
+    ctx.direction = 'ltr';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    for (const n in ids) {
+      const p = n.length === 1 && n >= 'A' && n <= 'Z' ? M.pt(ids[n]) : null;
+      if (!p) continue;
+      const q = S(p), a = MG.Lessons.openWay(M, p, 2 / App().view.s), x = q.x + 18 * K * Math.cos(a), y = q.y - 18 * K * Math.sin(a) + K;
+      ctx.strokeStyle = C.paper;
+      ctx.lineWidth = 5 * K;
+      ctx.strokeText(n, x, y);
+      ctx.fillStyle = C.ink;
+      ctx.fillText(n, x, y);
+      out.push({ x: x - 6 * K, y: y - 7 * K, w: 12 * K, h: 14 * K, letter: n });
+    }
+    ctx.restore();
+    return out;
+  }
+
   /* ---------- stars to collect ---------- */
 
   function starPath(q, r, turn) {
@@ -631,7 +661,11 @@
 
   /* ---------- measurements ---------- */
 
+  /** is this the number that the open question asks for? */
+  R.asked = (c) => { const q = App().lesson; return !!q && !q.done && !!q.ids && q.ids.x === c.id; };
+
   function dimText(M, c) {
+    if (R.asked(c)) return '?';
     const v = c.driving ? c.value : M.dimValue(c);
     if (c.kind === 'radius') return 'R ' + G.fmt(v);
     if (c.kind === 'diameter') return 'Ø ' + G.fmt(v);
@@ -684,6 +718,13 @@
     leader(L, nearest(L, a, b));
   }
 
+  /** a length over several segments: a line next to them, from end to end */
+  function span(a, b, L) {
+    const w = G.sub(L, G.project(L, a, b)), d = G.len(w), n = d > 1e-6 ? G.mul(w, 1 / d) : { x: 0, y: 1 }, p = G.add(a, w), q = G.add(b, w);
+    line(p, q);
+    for (const x of [p, q]) line(G.sub(x, G.mul(n, 6 * K)), G.add(x, G.mul(n, 6 * K)));
+  }
+
   function wedge(M, c, L, n) {
     const l1 = M.ent(c.l1), l2 = M.ent(c.l2);
     const a1 = M.pt(l1.p1), b1 = M.pt(l1.p2), a2 = M.pt(l2.p1), b2 = M.pt(l2.p2);
@@ -696,7 +737,7 @@
     // how far each arm reaches from the corner
     const reach = (u, p, q) => Math.max(G.dot(G.sub(S(p), X), u), G.dot(G.sub(S(q), X), u));
     const arms = [reach(u1, a1, b1), reach(u2, a2, b2)];
-    const gap = Math.max(26 * K, G.dist(L, X)), rho = Math.max(13 * K, Math.min(gap - 15 * K, 34 * K, Math.max(...arms) * 0.6));
+    const gap = Math.max(26 * K, G.dist(L, X)), rho = Math.max(13 * K, Math.min(gap - 15 * K, (c.arc || 34) * K, Math.max(...arms) * 0.6));
     ctx.save();
     ctx.setLineDash([3, 5]);
     [u1, u2].forEach((u, i) => { if (arms[i] < rho) line(G.add(X, G.mul(u, Math.max(0, arms[i]))), G.add(X, G.mul(u, rho + 8 * K))); });
@@ -734,6 +775,7 @@
     switch (c.kind) {
       case 'dist': {
         const a = S(M.pt(c.a)), b = S(M.pt(c.b));
+        if (c.span) { span(a, b, L); break; }
         if (!M.lineBetween(c.a, c.b)) dashed(a, b);
         leader(L, nearest(L, a, b));
         break;
@@ -764,6 +806,11 @@
     } else if (pop != null) A.pops.delete(c.id);
     const bg = st === 'sel' ? C.sel : c.driving ? C.ink : never ? C.sun : C.label;
     const fg = st === 'sel' ? C.onSel : c.driving ? C.paper : never ? C.sunInk : C.ink;
+    if (A.focus && A.focus.has(c.id)) {
+      ctx.globalAlpha = 0.55;
+      dot(L, 23 * K, C.hover);
+      ctx.globalAlpha = 1;
+    }
     const rect = pill(L.x, L.y, dimText(M, c), bg, fg, st === 'hover' || st === 'ghost' ? C.hover : c.driving || never || st ? null : C.labelLine);
     ctx.restore();
     return rect;
@@ -777,7 +824,7 @@
       const n = c.kind === 'angle' ? GROUPS[angles++ % COLORS] : 0;
       if (c.quiet) continue;
       const key = 'k:' + c.id;
-      out.set(c.id, drawDim(M, c, clean ? null : A.sel.has(key) ? 'sel' : A.hover === key ? 'hover' : null, n));
+      out.set(c.id, drawDim(M, c, clean ? null : A.sel.has(key) ? 'sel' : A.hover === key || (A.focus && A.focus.has(c.id)) ? 'hover' : null, n));
     }
     return out;
   }

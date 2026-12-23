@@ -55,6 +55,14 @@
       this.entities.set('AY', { id: 'AY', type: 'line', p1: 'O', p2: 'YD', axis: 'y' });
     }
 
+    /** a page without axes and an origin, like a question in a school book */
+    plain() {
+      this.entities.delete('AX');
+      this.entities.delete('AY');
+      return this;
+    }
+    get isPlain() { return !this.entities.has('AX'); }
+
     /* ---------- basics ---------- */
     nid(prefix) { return prefix + this.seq++; }
     pt(id) { return this.points.get(id); }
@@ -231,6 +239,7 @@
         app: 'mehuga',
         v: 1,
         seq: this.seq,
+        ...(this.isPlain ? { plain: true } : {}),
         points: [...this.points.values()].filter((p) => !SPECIAL.has(p.id)).map(strip),
         entities: this.userEntities().map(strip),
         constraints: [...this.constraints.values()].map(strip),
@@ -241,6 +250,7 @@
     load(data) {
       this.clear();
       if (!data || typeof data !== 'object') return this;
+      if (data.plain === true) this.plain();
       const num = (v) => (typeof v === 'number' && isFinite(v) ? v : 0);
       const okId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(id);
       for (const p of data.points || []) {
@@ -264,7 +274,7 @@
       for (const c of data.constraints || []) {
         if (!c || !okId(c.id) || typeof c.type !== 'string') continue;
         const k = Object.assign({}, c);
-        for (const f of ['value', 'target', 's', 'sign', 'orient', 's1', 's2']) if (f in k) k[f] = num(k[f]);
+        for (const f of ['value', 'target', 's', 'sign', 'orient', 's1', 's2', 'arc']) if (f in k) k[f] = num(k[f]);
         if (k.type === 'dim') {
           if (!DIM_KINDS.has(k.kind)) continue;
           const o = k.off && typeof k.off === 'object' ? k.off : {};

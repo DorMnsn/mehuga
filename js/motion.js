@@ -7,6 +7,9 @@
   const TRAIL = 6000;     // points kept in one trail
   const HAND = 10;        // screen pixels: the longest step when a hand drags something
 
+  /** place the rest after a step; false when it can't be: a rule breaks, a line shrinks to a point, or the scene is against it (scene.allows) */
+  const settle = (scene, opts) => S.solve(scene.M, opts).ok && !scene.M.collapsed() && (!scene.allows || scene.allows());
+
   /**
    * After a step: lengthen the trails, and count how far each point went.
    * scene: {M, view, traces, travel, trail}. d is the length of a trail so far, on the screen; it sets the
@@ -52,7 +55,7 @@
         const f = from.get(id), v = b.map((x, i) => f[i] + (a[i] + (x - a[i]) * t - f[i]) * k), p = M.pt(id);
         if (p) { p.x = v[0]; p.y = v[1]; } else M.ent(id).r = v[0];
       }
-      return S.solve(M, { drag: opts.drag, dragR: opts.dragR, maxIter: 40 }).ok && !M.collapsed();
+      return settle(scene, { drag: opts.drag, dragR: opts.dragR, maxIter: 40 });
     };
     M.restore(before);
     for (let t = 0, h = Math.min(1, HAND / (far || 1)); t < 1;) {
@@ -108,7 +111,8 @@
     restart() {
       const { M, view } = this.sc;
       this.last = null;
-      this.blocked = 0;
+      this.blocked = this.stuck = 0;
+      this.dir = 1;
       if (this.o.drive) { this.mode = 'drive'; this.pull = this.t ? 0 : 1; return; }
       const A = S.analyze(M);
       this.mode = !A.dof ? 'still' : A.dof === 1 ? 'flow' : 'sway';
@@ -161,15 +165,20 @@
     step(dt) {
       const { M } = this.sc, before = M.snapshot();
       const ok = this.mode === 'drive' ? this.follow(dt) : this.mode === 'flow' ? this.run(dt, before) : this.mode === 'sway' ? this.sway(dt) : false;
-      if (!ok) { M.restore(before); return false; }
+      if (!ok) {
+        M.restore(before);
+        if (this.mode === 'sway') { // the way is closed: back along it, and when that is closed too, on from where it stands
+          this.dir = -this.dir;
+          if (++this.stuck > 40) this.restart();
+        }
+        return false;
+      }
+      this.stuck = 0;
       record(this.sc, before);
       return true;
     }
 
-    settle(drag, dragR) {
-      const { M } = this.sc;
-      return S.solve(M, { drag, dragR, maxIter: 30 }).ok && !M.collapsed();
-    }
+    settle(drag, dragR) { return settle(this.sc, { drag, dragR, maxIter: 30 }); }
 
     follow(dt) {
       const { M } = this.sc;
@@ -201,7 +210,7 @@
       if (!(top > 1e-9)) { this.blocked++; return false; }
       const k = ((along < 0 ? -1 : 1) * SPEED * dt) / (view.s * top), most = 4 * Math.abs(k) * top, B = this.box;
       shift(M, v, k);
-      let ok = S.solve(M, { maxIter: 25 }).ok && !M.collapsed();
+      let ok = settle(this.sc, { maxIter: 25 });
       const went = new Map();
       for (const id of v.keys()) {
         const b = before.get(id), p = M.pt(id);
@@ -221,7 +230,7 @@
 
     sway(dt) {
       const { M } = this.sc;
-      this.t += dt;
+      this.t += dt * this.dir;
       const ids = new Set(), rs = new Set();
       for (const d of this.lead) {
         const p = M.pt(d.id), a = d.w * this.t + d.a;

@@ -2,9 +2,9 @@
 (function () {
   'use strict';
   const MG = (globalThis.MG = globalThis.MG || {});
-  const G = MG.G, S = MG.Solver, T = MG.Tools, R = MG.Render, K = MG.Kit;
+  const G = MG.G, S = MG.Solver, T = MG.Tools, R = MG.Render, K = MG.Kit, L = MG.Lessons;
   const UI = () => MG.UI;
-  const KEY_SAVE = 'mehuga.sketch.v1', KEY_PROGRESS = 'mehuga.progress.v1', KEY_FREE = 'mehuga.free.v1', KEY_ALBUM = 'mehuga.album.v1', KEY_HAT = 'mehuga.hat.v1';
+  const KEY_SAVE = 'mehuga.sketch.v1', KEY_PROGRESS = 'mehuga.progress.v1', KEY_FREE = 'mehuga.free.v1', KEY_ALBUM = 'mehuga.album.v1', KEY_HAT = 'mehuga.hat.v1', KEY_LEARN = 'mehuga.learn.v1';
   const reduceMotion = () => !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
 
   const store = {
@@ -60,6 +60,11 @@
     wasFull: false,
     challenge: null,
     machine: null,     // a wonder or a card that is being played with: {kind, id, def, ids, st, drive}
+    lesson: null,      // an open question or task: {id, topic, i, seed, def, ids, …}, see startQuestion
+    learn: { grade: null, done: {} }, // the grade that was chosen, and the questions that were answered
+    seeds: {},         // the numbers of the questions that were opened, until they are answered
+    asked: null,       // the size of what an open question asks
+    focus: null,       // ids of the parts that an explanation speaks of
     stars: null,
     props: null,
     free: null,        // the free drawing, kept while something else is open
@@ -85,6 +90,15 @@
     for (const c of M.constraints.values()) {
       if (c.type === 'dim' && !c.driving && !M.canDrive(c)) this.implied.add(c.id);
     }
+    const x = this.lesson && M.con(this.lesson.ids.x);
+    this.asked = x && this.implied.has(x.id) ? M.dimValue(x) : null;
+  };
+  /**
+   * May the figure be as it is now, in the middle of a drag? What a question asks follows from what is given, so when
+   * its size changes, the figure went over (through a flat triangle, say) into another one with the same givens.
+   */
+  App.allows = function () {
+    return this.asked == null || Math.abs(this.M.dimValue(this.M.con(this.lesson.ids.x)) - this.asked) < 1e-3 * Math.max(1, Math.abs(this.asked));
   };
 
   App.isFull = function () {
@@ -96,6 +110,7 @@
     const M = this.M;
     M.gc();
     for (const id of M.colorNew(R.ORDER)) if (!opts.silent) this.pop(id);
+    this.placeNumbers();
     this.analyze();
     if (this.motion) this.motion.restart();
     const json = JSON.stringify(M.toJSON());
@@ -124,6 +139,7 @@
     if (full && !this.wasFull && !opts.silent) { sound('lock'); this.toast('זהו, הכול נעוץ במקום! שום דבר כבר לא יכול לזוז', 'ok'); }
     this.wasFull = full;
     this.checkChallenge();
+    if (this.lesson && this.lesson.results) this.checkTask();
     if (!opts.silent) this.discover();
     this.save();
     UI().update();
@@ -176,6 +192,7 @@
     this.hIndex = i;
     this.M.load(JSON.parse(this.history[i].json));
     this.M.seq = Math.max(this.M.seq, this.seqHigh);
+    this.placeNumbers();
     this.tweenFrom(from, seen);
     this.analyze();
     this.afterChange({ silent: true });
@@ -251,6 +268,7 @@
     this.hover = null;
     this.updateCursor();
     UI().update();
+    if (this.lesson) this.reframe();
     this.refreshHint();
     this.render();
   };
@@ -298,6 +316,7 @@
   };
 
   App.clickSelect = function (key) {
+    if (key && this.pickLine(key)) return;
     const sel = this.sel;
     const hasK = [...sel].some((k) => k[0] === 'k');
     if (!key) {
@@ -883,7 +902,7 @@
 
   /** the shape has changed and one number has not: say so, once for every number */
   App.noticeSteady = function () {
-    if (this.challenge || !this.dragStart) return;
+    if (this.challenge || this.lesson || !this.dragStart) return;
     const M = this.M, was = this.dragStart;
     const c = [...this.implied].map((id) => M.con(id)).find((x) => x && !x.quiet && !this.noticed.has(x.id));
     if (!c) return;
@@ -941,26 +960,43 @@
     else R.fit(Math.min(96, Math.max(36, Math.min(this.view.W, this.view.H) * 0.15)));
   };
   /** show the square of `size` units around (cx, cy) in the part of the stage that no card covers */
-  App.showArea = function (view) {
-    const V = this.view, [cx, cy, size] = view, card = !this.isFree();
-    const b = { x0: 12, y0: 14, x1: V.W - 12, y1: V.H - 84 };
-    if (V.W <= 760) {
-      b.y1 = V.H - 132;
-      const end = card ? Math.max(66, UI().cardEnd()) + 8 : 0; // under the card, if there is enough room for a picture there
-      if (card) b.y0 = b.y1 - end >= 130 ? end : 74;
+  /** the part of the page that no card or bar covers, in pixels */
+  App.freeArea = function () {
+    const V = this.view, q = this.lesson, card = !this.isFree() && !UI().docked(), flat = !!q && lowPage();
+    // the bar at the bottom has two rows on a narrow page, but one while a question is open and no tool is in use
+    const row = flat || (!!q && V.W <= 560 && q.def.kind !== 'build' && this.toolId === 'select');
+    const b = { x0: 12, y0: 14, x1: V.W - 12, y1: V.H - (row ? 78 : V.W <= 560 ? 132 : V.W <= 860 ? 160 : 84) };
+    if (card) {
+      const side = V.W - 356, end = Math.max(66, UI().cardEnd()) + 8;
+      if (flat || V.W > 760 || (V.W > 560 && Math.min(side - b.x0, b.y1 - b.y0) > Math.min(b.x1 - b.x0, b.y1 - end))) b.x1 = side;
+      else b.y0 = b.y1 - end >= 130 ? end : 74; // under the card, if there is enough room for a picture there
     }
-    else if (card && !UI().docked()) b.x1 = V.W - 356;
-    const w = Math.max(60, b.x1 - b.x0), h = Math.max(60, b.y1 - b.y0);
-    V.s = this.clampZoom(Math.max(0.3, Math.min(w, h) / size));
-    V.cx = cx + (V.W / 2 - (b.x0 + b.x1) / 2) / V.s;
-    V.cy = cy - (V.H / 2 - (b.y0 + b.y1) / 2) / V.s;
+    return { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2, w: Math.max(60, b.x1 - b.x0), h: Math.max(60, b.y1 - b.y0) };
+  };
+  /** the point (cx, cy) in the middle of the free part, where one unit takes s pixels */
+  App.aim = function (cx, cy, s) {
+    const V = this.view, b = this.freeArea();
+    V.s = this.clampZoom(s);
+    V.cx = cx + (V.W / 2 - b.x) / V.s;
+    V.cy = cy - (V.H / 2 - b.y) / V.s;
     this.framed = [V.cx, V.cy, V.s];
   };
-  /** on a phone the card opened or folded: the picture moves with it, unless the page was moved or zoomed by hand */
-  App.reframe = function () {
-    const V = this.view, on = this.challenge || this.machine, f = this.framed;
-    if (!on || V.W > 760 || !f || f[0] !== V.cx || f[1] !== V.cy || f[2] !== V.s) return;
-    this.showArea(on.def.view || [45, 30, 130]);
+  App.showArea = function ([cx, cy, size]) {
+    const b = this.freeArea();
+    this.aim(cx, cy, Math.max(0.3, Math.min(b.w, b.h) / size));
+  };
+  /** is the page as it was framed, not moved or zoomed by hand? */
+  App.isFramed = function () { const V = this.view, f = this.framed; return !!f && f[0] === V.cx && f[1] === V.cy && f[2] === V.s; };
+  /** on a phone the card opened or folded, or the page has another size (resized): the picture moves with it */
+  App.reframe = function (resized) {
+    const V = this.view, on = this.challenge || this.machine || this.lesson;
+    if (!on || (V.W > 760 && !resized) || !this.isFramed()) return;
+    if (this.lesson) {
+      this.lessonView();
+      this.placeNumbers();
+      const step = this.history[this.hIndex];
+      if (step && !this.dragging) step.json = JSON.stringify(this.M.toJSON()); // that is not a step to undo
+    } else this.showArea(on.def.view || [45, 30, 130]);
     this.render();
   };
   /** a saved view: the same centre, with a zoom that suits this screen, so a drawing from a computer fits a phone */
@@ -1082,8 +1118,10 @@
 
   /* ---------- the free drawing, a challenge, or a machine ---------- */
 
-  App.isFree = function () { return !this.challenge && !this.machine; };
+  App.isFree = function () { return !this.challenge && !this.machine && !this.lesson; };
   const narrow = () => !!(window.matchMedia && matchMedia('(max-width: 640px)').matches);
+  /** a phone on its side: the card of a question is beside the drawing, and the bar is one low row (as in the styles) */
+  const lowPage = () => !!(window.matchMedia && matchMedia('(max-height: 480px) and (min-width: 561px)').matches);
 
   App.keepFree = function () {
     const V = this.view;
@@ -1098,7 +1136,7 @@
     if (this.isFree()) this.keepFree();
     this.setTool('select');
     clearTimeout(this._doneT);
-    this.challenge = this.machine = this.stars = this.props = this.anim = this.hover = null;
+    this.challenge = this.machine = this.lesson = this.focus = this.stars = this.props = this.anim = this.hover = null;
     this.mirror = 0;
     this.M.clear();
     for (const x of [this.traces, this.travel, this.sel, this.pops, this.noticed]) x.clear();
@@ -1123,7 +1161,7 @@
 
   /** the stars and the little pictures that come with a challenge or a machine */
   App.dress = function () {
-    const ch = this.challenge, m = this.machine, def = ch ? ch.def : m ? m.def : null;
+    const ch = this.challenge, m = this.machine || this.lesson, def = ch ? ch.def : m ? m.def : null;
     this.stars = ch && def.stars ? def.stars.map(([x, y]) => ({ x, y, on: false, t0: 0 })) : null;
     this.props = def && def.props ? def.props((ch ? ch.st.ids : m.ids) || {}) : null;
   };
@@ -1131,6 +1169,7 @@
   App.restart = function () {
     if (this.challenge) this.startChallenge(this.challenge.id);
     else if (this.machine) this.openMachine(this.machine.kind, this.machine.id, this.machine.st);
+    else if (this.lesson) this.startQuestion(this.lesson.id, this.lesson.i, this.lesson.seed);
   };
 
   /* ---------- challenges ---------- */
@@ -1225,6 +1264,176 @@
     else if (fresh && !ch.celebrated) { sound('goal'); UI().cheer(); }
   };
 
+  /* ---------- questions and tasks by grade and topic ---------- */
+
+  const newSeed = () => 1 + Math.floor(Math.random() * 1e6);
+  App.saveLearn = function () { store.set(KEY_LEARN, this.learn); };
+  /** the answered questions of a topic: {place: 2 when it was right at once, without a hint, and 1 otherwise} */
+  App.answered = function (id) { return this.learn.done[id] || {}; };
+  /** the first question that was not answered yet, after question i; null when there is none */
+  App.openQuestion = function (id, i = -1) {
+    const done = this.answered(id), n = L.topic(id).items.length;
+    for (let k = 1; k <= n; k++) if (!done[(i + k + n) % n]) return (i + k + n) % n;
+    return null;
+  };
+
+  /** question i of a topic (or the first that is still open). seed: its numbers; without one, those it had before, or new ones */
+  App.startQuestion = function (id, i, seed) {
+    const topic = L.topic(id);
+    if (!topic) return;
+    if (!topic.items[i]) i = this.openQuestion(id) || 0;
+    const key = id + '/' + i;
+    seed = this.seeds[key] = seed || this.seeds[key] || newSeed();
+    this.clearTable();
+    this.learn.grade = topic.grade;
+    this.saveLearn();
+    this.lesson = this.newLesson(topic, i, seed);
+    this.dress();
+    this.lessonView();
+    UI().update();
+    this.lessonView(); // again, now that the size of its card is known
+    this.commit({ silent: true });
+    if (this.lesson.def.tool) this.setTool(this.lesson.def.tool);
+    this.render();
+    UI().askNumber();
+  };
+  /** the state of a question that was just opened, with its figure on the page */
+  App.newLesson = function (topic, i, seed) {
+    const def = L.make(topic, i, seed), ids = def.draw(this.M);
+    return {
+      id: topic.id, topic, i, seed, def, ids, tries: 0, stage: 0, typed: '', out: [], said: null, done: false, end: false, collapsed: false,
+      goals: def.kind === 'build' ? def.test(this.M, ids).map((g) => g[0]) : null, results: null, // results: from the first check on, which goals are met
+      over: this.openQuestion(topic.id) == null, // all of the topic was answered before
+    };
+  };
+  /** all of the figure; on a narrow page as large as it can be, and in a task with room to draw */
+  App.lessonView = function () {
+    const { def, ids } = this.lesson, b = this.freeArea();
+    if (this.view.W > 760 || def.kind === 'build') this.showArea(def.seen(this.M, ids));
+    else this.aim(...def.fit(this.M, ids, b.w, b.h));
+  };
+  /** the numbers of the figure, so that they don't cover each other in the shape and the size it has now */
+  App.placeNumbers = function () {
+    if (!this.lesson) return;
+    const V = this.view, b = this.freeArea(), { def, ids } = this.lesson;
+    def.place(this.M, ids, V.s, [V.cx + (b.x - V.W / 2) / V.s, V.cy - (b.y - V.H / 2) / V.s, b.w / V.s, b.h / V.s]);
+  };
+
+  /** the question that comes next, or null at the end of the topic */
+  App.nextQuestion = function () {
+    const on = this.lesson, i = this.openQuestion(on.id, on.i);
+    return i == null && on.over && on.i + 1 < on.topic.items.length ? on.i + 1 : i;
+  };
+  /** the next topic of this grade that has open questions */
+  App.nextTopic = function () {
+    const t = this.lesson.topic, list = L.of(t.grade), k = list.indexOf(t);
+    return [...list.slice(k + 1), ...list.slice(0, k)].find((x) => this.openQuestion(x.id) != null) || null;
+  };
+  /** the same question with other numbers */
+  App.another = function () {
+    const on = this.lesson, was = L.sign(on.def);
+    let seed = newSeed();
+    for (let k = 0; k < 40 && L.sign(L.make(on.topic, on.i, seed)) === was; k++) seed = newSeed();
+    this.startQuestion(on.id, on.i, seed);
+  };
+
+  /**
+   * What is said under the question. type: 'ok', 'no', 'hint', or 'note' for something that is no answer.
+   * at: the names of the parts of the drawing that it is about; they light up.
+   */
+  App.explain = function (type, x) {
+    const on = this.lesson, { say, at } = L.tell(x);
+    on.said = { type, say, at };
+    this.light();
+    this.save();
+    UI().update();
+    this.reframe();
+    this.refreshHint();
+    this.render();
+  };
+  App.light = function () {
+    const on = this.lesson, at = on && on.said && on.said.at;
+    this.focus = at ? new Set(at.split(' ').map((n) => on.ids[n]).filter(Boolean)) : null;
+  };
+  /** the next step of the explanation; the last one is the whole calculation */
+  App.nextCheck = function () {
+    const on = this.lesson, list = on.def.checks;
+    on.stage = Math.min(on.stage + 1, list.length);
+    return list[on.stage - 1];
+  };
+  App.hint = function () {
+    if (!this.lesson || this.lesson.done) return;
+    this.explain('hint', this.nextCheck());
+  };
+
+  App.wrong = function (x) {
+    this.lesson.tries++;
+    sound('oops');
+    this.explain('no', x || this.nextCheck());
+  };
+  App.right = function (at) {
+    const on = this.lesson, done = this.learn.done[on.id] || (this.learn.done[on.id] = {});
+    on.done = true;
+    done[on.i] = Math.max(done[on.i] || 0, on.tries || on.stage ? 1 : 2);
+    delete this.seeds[on.id + '/' + on.i];
+    this.saveLearn();
+    on.end = this.nextQuestion() == null;
+    sound(on.end ? 'win' : 'goal');
+    UI().cheer();
+    if (this.toolId !== 'select') this.setTool('select');
+    const why = L.tell(on.def.why);
+    this.explain('ok', [why.say, at || why.at]);
+  };
+
+  /** a number was typed; it can be a calculation, and the unit may be next to it */
+  App.answerNumber = function (text) {
+    const on = this.lesson;
+    if (!on || on.done || on.def.kind !== 'num') return;
+    on.typed = text;
+    const v = UI().parseExpr(text.replace(/[°²\u0590-\u05ff"']|cm/g, ''));
+    if (v == null) { this.explain('note', text.trim() ? 'את זה לא הצלחתי לקרוא. כתבו מספר, למשל 12.5' : 'כתבו את התשובה בשדה, ואז לחצו «בדיקה».'); return; }
+    const res = L.judge(on.def, v, this.M, on.ids);
+    if (res.ok) this.right();
+    else this.wrong(res.known ? [res.say, res.at] : null);
+  };
+  /** one of the options was chosen */
+  App.choose = function (i) {
+    const on = this.lesson, o = on && !on.done && on.def.options && on.def.options[i];
+    if (!o) return;
+    if (o.length === 1) { this.right(); return; }
+    if (!on.out.includes(i)) on.out.push(i);
+    this.wrong(o.slice(1));
+  };
+  /** a line of the drawing is the answer. Returns false when the click is about something else */
+  App.pickLine = function (key) {
+    const on = this.lesson;
+    if (!on || on.done || on.def.kind !== 'pick') return false;
+    const id = key[0] === 'k' ? (this.M.con(key.slice(2)) || {}).ent : key.slice(2), name = Object.keys(on.ids).find((n) => n.length === 2 && on.ids[n] === id);
+    if (!name) return false;
+    this.sel.clear();
+    const why = on.def.wrong || {}, say = why[name] || why[name[1] + name[0]];
+    if (on.ids[on.def.want] === id) this.right(name);
+    else this.wrong(say ? [say, name] : null);
+    return true;
+  };
+  /** what was drawn. asked: the button was pressed; after that the goals follow every change */
+  App.checkTask = function (asked) {
+    const on = this.lesson;
+    if (!on || on.done || on.def.kind !== 'build') return;
+    let res = null, x = 'חלק מהציור שקיבלתם נמחק. החזירו אותו עם כפתור הביטול, או התחילו מהתחלה.';
+    try {
+      res = on.def.test(this.M, on.ids);
+      const bad = res.find((g) => !g[1]);
+      x = bad ? [typeof bad[2] === 'function' ? bad[2]() : bad[2], bad[3]] : null;
+    } catch (e) { res = null; /* a part of the given drawing is gone */ }
+    const was = on.results || [];
+    on.results = on.goals.map((g, k) => !!res && !!res[k][1]);
+    if (!x) { this.right(); return; }
+    if (asked) { this.wrong(x); return; }
+    if (on.results.some((ok, k) => ok && !was[k])) sound('goal');
+    this.explain('no', x);
+  };
+
   /* ---------- wonders, and cards to play with ---------- */
 
   App.openMachine = function (kind, id, st, folded = narrow()) {
@@ -1300,7 +1509,7 @@
   App.fileName = function (ext) {
     const d = new Date();
     const two = (n) => String(n).padStart(2, '0');
-    const on = this.challenge || this.machine, base = on ? 'mehuga-' + on.id : 'mehuga';
+    const on = this.challenge || this.machine || this.lesson, base = on ? 'mehuga-' + on.id : 'mehuga';
     return `${base}-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}.${ext}`;
   };
 
@@ -1355,16 +1564,17 @@
   /* ---------- saving state ---------- */
 
   App.state = function () {
-    const ch = this.challenge, m = this.machine;
+    const ch = this.challenge, m = this.machine, q = this.lesson;
     const V = this.view;
     return {
       v: 1,
       sketch: this.M.toJSON(),
-      view: { cx: V.cx, cy: V.cy, s: V.s, m: Math.min(V.W, V.H) || 0 },
+      view: { cx: V.cx, cy: V.cy, s: V.s, m: Math.min(V.W, V.H) || 0, auto: this.isFramed() },
       prefs: Object.assign({}, this.prefs),
       mirror: this.mirror,
       challenge: ch ? { id: ch.id, st: ch.st, celebrated: ch.celebrated, collapsed: !!ch.collapsed } : null,
       machine: m ? { kind: m.kind, id: m.id, ids: m.ids, st: m.st, collapsed: !!m.collapsed } : null,
+      lesson: q ? { id: q.id, i: q.i, seed: q.seed, ask: q.def.ask, ids: q.ids, tries: q.tries, stage: q.stage, typed: q.typed, out: q.out, said: q.said, goals: q.goals, results: q.results, done: q.done, end: q.end, over: q.over, collapsed: q.collapsed } : null,
     };
   };
 
@@ -1375,7 +1585,12 @@
 
   App.restoreState = function (st) {
     if (!st || typeof st !== 'object' || !st.sketch || st.sketch.app !== 'mehuga') return false;
-    const plain = (x) => (x && typeof x === 'object' ? x : {});
+    const plain = (x) => (x && typeof x === 'object' ? x : {}), q = plain(st.lesson), topic = L.topic(q.id);
+    if (st.lesson && !(topic && topic.items[q.i])) { // a question that is not here any more: back to the free drawing
+      const f = plain(st.free || this.free);
+      if (!f.sketch) return false;
+      st = Object.assign({}, st, { sketch: f.sketch, view: f.view, mirror: f.mirror, lesson: null });
+    }
     this.M.load(st.sketch);
     S.solve(this.M, { maxIter: 60 });
     for (const k of Object.keys(this.prefs)) if (typeof plain(st.prefs)[k] === 'boolean') this.prefs[k] = st.prefs[k];
@@ -1390,6 +1605,12 @@
     } else if (m) {
       const def = m.kind === 'wonder' ? MG.Wonders.list.find((w) => w.id === m.id) : MG.Cards.get(m.id), ids = plain(m.ids), k = plain(m.st);
       if (def) this.machine = { kind: m.kind, id: m.id, def, ids, st: k, drive: def.drive ? (t) => def.drive(t, this.M, ids, k) : null, collapsed: !!m.collapsed || narrow() };
+    } else if (st.lesson) {
+      const def = L.make(topic, q.i, q.seed), same = def.ask === q.ask; // the question may have been changed since
+      if (!same) { this.M.clear(); st = Object.assign({}, st, { view: null }); }
+      this.lesson = same ? Object.assign({}, q, { topic, def }) : this.newLesson(topic, q.i, q.seed);
+      if (!q.done) this.seeds[q.id + '/' + q.i] = q.seed;
+      this.light();
     }
     this.dress();
     this._restoredView = st.view;
@@ -1578,6 +1799,7 @@
       }
       // with a line or a measurement selected, a typed number goes straight into its field
       if (App.toolId === 'select' && App.sel.size && /^[0-9.,]$/.test(e.key) && UI().focusSize()) return;
+      if (App.toolId === 'select' && !App.sel.size && /^[0-9.,]$/.test(e.key) && UI().toAnswer()) return; // the answer to an open question
       if (App.tool.key && App.tool.key(e)) { e.preventDefault(); return; }
       if (e.key === 'Escape') { App.escape(); return; }
       if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); App.deleteSelection(); return; }
@@ -1601,11 +1823,16 @@
 
   /* ---------- boot ---------- */
 
-  /** a link can lead straight to a page or a challenge: …/#map, …/#pythagoras */
+  /** a link can lead straight to a page, a challenge or a question: …/#map, …/#pythagoras, …/#learn/8 */
   App.route = function (name) {
     if (!name) return false;
     if (UI().modalOpen()) UI().closeModal();
-    if (MG.Pages.has(name)) MG.Pages.open(name);
+    const parts = name.split('/'), topic = parts[0] === 'learn' && parts.map(L.topic).find(Boolean);
+    if (topic) { // …/#learn/8/pythagoras8/3
+      const i = parseInt(parts[parts.indexOf(topic.id) + 1], 10) - 1, on = this.lesson;
+      MG.Pages.close();
+      if (!on || on.id !== topic.id || (i >= 0 && on.i !== i)) this.startQuestion(topic.id, i);
+    } else if (MG.Pages.has(parts[0])) MG.Pages.open(parts[0], parts[1]);
     else if (name === 'free') { MG.Pages.close(); this.openFree(); }
     else if (this.findChallenge(name)) {
       MG.Pages.close();
@@ -1629,15 +1856,18 @@
     App.album = store.get(KEY_ALBUM) || {};
     App.hat = store.get(KEY_HAT);
     App.free = store.get(KEY_FREE);
+    App.learn = Object.assign({ grade: null, done: {} }, store.get(KEY_LEARN));
     const kept = hot && hot.sketch ? hot : null;
     const restored = App.restoreState(kept) || App.restoreState(store.get(KEY_SAVE));
     if (!restored) App.sample();
     MG.Sound.enabled = App.prefs.sound;
     UI().setPanel(App.prefs.panel);
     R.resize();
-    if (!App.setView(App._restoredView)) { if (App.challenge) App.challengeView(); else App.fitView(); }
-    App.setTool('select');
+    const auto = App.lesson && (App._restoredView || { auto: true }).auto;
+    if (auto || !App.setView(App._restoredView)) { if (App.challenge) App.challengeView(); else if (App.lesson) App.lessonView(); else App.fitView(); }
+    App.setTool((App.lesson && !App.lesson.done && App.lesson.def.tool) || 'select');
     App.commit({ silent: true });
+    if (auto) App.lessonView(); // again, now that the size of its card is known
     App.wasFull = App.isFull();
     App.applyTheme();
 
@@ -1646,6 +1876,7 @@
     const stage = document.getElementById('stage');
     const ro = new ResizeObserver(() => {
       R.resize();
+      if (App.lesson) App.reframe(true);
       App.render();
     });
     ro.observe(stage);

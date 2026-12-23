@@ -3,6 +3,7 @@
 const path = require('path');
 for (const f of ['geom', 'solver', 'model', 'kit', 'challenges', 'motion', 'wonders', 'cards']) require(path.join(__dirname, '..', 'js', f + '.js'));
 const { Sketch, Solver, Kit: K, Motion, Wonders, Cards, Challenges, G } = globalThis.MG;
+performance.now = () => 0; // a hand is followed in finer steps when there is time: on a busy computer too, the result is the same
 
 let fails = 0, passes = 0;
 function check(name, cond, extra) {

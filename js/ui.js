@@ -92,9 +92,9 @@
     return parts.slice(0, -1).join(', ') + ' ו' + (/^\d/.test(last) ? '־' : '') + last;
   }
 
-  /** "2 + 3*4", "40/2", "√2·10" → number, or null */
+  /** "2 + 3*4", "40/2", "40:2", "√2·10", "16π" → number, or null */
   function parseExpr(str) {
-    const s = String(str).replace(/,/g, '.').replace(/[×xX·]/g, '*').replace(/÷/g, '/').replace(/\s+/g, '');
+    const s = String(str).replace(/,/g, '.').replace(/[×xX·]/g, '*').replace(/[÷:]/g, '/').replace(/\s+/g, '');
     let i = 0;
     const num = () => {
       const m = /^(\d+\.?\d*|\.\d+)(e[+-]?\d+)?/i.exec(s.slice(i));
@@ -108,11 +108,12 @@
       if (ch === '-') { i++; return -atom(); }
       if (ch === '+') { i++; return atom(); }
       if (ch === '√') { i++; return Math.sqrt(atom()); }
+      if (ch === 'π') { i++; return Math.PI; }
       return num();
     };
     const term = () => {
       let v = atom();
-      while (s[i] === '*' || s[i] === '/') { const op = s[i++]; const w = atom(); v = op === '*' ? v * w : v / w; }
+      while (s[i] && '*/π√('.includes(s[i])) { const op = '*/'.includes(s[i]) ? s[i++] : '*', w = atom(); v = op === '*' ? v * w : v / w; }
       return v;
     };
     const expr = () => {
@@ -158,9 +159,16 @@
     return a;
   }
 
+  /** is one of these lines the length that is asked, or is it the angle between these two? */
+  function asked(ls) {
+    const on = App().lesson, c = on && App().M.con(on.ids.x);
+    return !!c && MG.Render.asked(c) && (c.kind === 'angle' ? ls.length === 2 && ls.every((l) => l.id === c.l1 || l.id === c.l2) : ls.some((l) => l.id === c.ent));
+  }
+
   function measures(s) {
     const A = App(), M = A.M, rows = [];
     if (s.K.length) return rows;
+    if (s.L.length < 3 && !s.P.length && !s.C.length && asked(s.L)) return [[s.L.length === 1 ? 'אורך' : 'זווית', '?']];
     const P = s.P.map((id) => M.pt(id));
     const users = s.L.filter((l) => !l.axis);
     const lp = loopOf(s);
@@ -352,6 +360,7 @@
     const st = dimState(c), implied = !c.driving && A.implied.has(c.id);
     const unit = c.kind === 'angle' ? '°' : '';
     const circle = c.kind === 'radius' || c.kind === 'diameter';
+    if (MG.Render.asked(c)) return head(A.dimName(c), 'את המספר הזה צריך למצוא.');
     return head(A.dimName(c), st.note) +
       `<label class="fld" for="dimIn-insp">המספר</label>
       <div class="dimrow"><input class="dim-in" id="dimIn-insp" data-cid="${esc(c.id)}" inputmode="decimal" autocomplete="off" spellcheck="false" value="${f(v, 3)}" ${implied ? 'readonly' : ''}><span class="unit">${unit}</span>
@@ -413,7 +422,8 @@
   function sizeHTML(s) {
     const A = App(), M = A.M, ents = sizeTarget(s);
     if (!ents) return '';
-    const n = ents.length, line = ents[0].type === 'line';
+    const n = ents.length, line = ents[0].type === 'line', hide = asked(ents);
+    if (hide && n === 1) return askedHTML() + '<span class="cb-sep"></span>';
     const dim = n === 1 ? A.sizeDim(ents[0]) : null;
     const dia = !line && !!dim && dim.kind === 'diameter';
     const val = (e) => {
@@ -421,7 +431,7 @@
       if (c && c.driving) return c.kind === 'diameter' && !dia ? c.value / 2 : c.value;
       return line ? M.len(e) : dia ? e.r * 2 : e.r;
     };
-    const vs = ents.map(val), same = vs.every((v) => Math.abs(v - vs[0]) < 5e-4);
+    const vs = ents.map(val), same = !hide && vs.every((v) => Math.abs(v - vs[0]) < 5e-4);
     const name = line ? 'אורך' : dia ? 'קוטר' : 'רדיוס';
     const settled = n === 1 && A.sizeSettled(ents[0]);
     const tip = settled ? `את ה${name} כבר קובעים החוקים והמידות האחרות` : n > 1 ? `אותו ${name} לכל הצורות שבחרתם` : `מקלידים ${name} ומאשרים`;
@@ -430,6 +440,9 @@
       (settled ? '' : `<button class="cb ico" data-sizeok title="אישור (Enter)" aria-label="אישור">${I.svg('check')}</button>`) +
       '</span><span class="cb-sep"></span>';
   }
+
+  /** instead of the number that is asked: the way to the answer */
+  const askedHTML = () => `<span class="cb-note">את המספר הזה צריך למצוא</span>${App().lesson.def.kind === 'num' ? `<button class="cb" data-answer>${I.svg('pencil')}<span>לתשובה</span></button>` : ''}`;
 
   function ctxHTML() {
     const A = App(), s = A.selParts();
@@ -463,6 +476,7 @@
     const unit = c.kind === 'angle' ? '°' : '';
     const pre = c.kind === 'radius' ? 'R' : c.kind === 'diameter' ? 'Ø' : '';
     const circle = c.kind === 'radius' || c.kind === 'diameter';
+    if (MG.Render.asked(c)) return askedHTML();
     return `<button class="cb lock${c.driving ? ' on' : implied ? ' never' : ''}" data-drive="${c.driving ? 0 : 1}" title="${esc(st.note)}" ${implied ? 'disabled' : ''}>${I.svg(c.driving ? 'lock' : implied ? 'star' : 'ruler')}<span>${st.label}</span></button>` +
       `<span class="cb-dim">${pre ? `<b>${pre}</b>` : ''}<input class="dim-in" id="dimIn-ctx" data-cid="${esc(c.id)}" inputmode="decimal" autocomplete="off" spellcheck="false" value="${f(v, 3)}" aria-label="המספר" ${implied ? 'readonly' : ''}>${unit ? `<span class="unit">${unit}</span>` : ''}</span>` +
       (implied ? '' : `<button class="cb ico" data-dimok title="אישור (Enter)" aria-label="אישור">${I.svg('check')}</button>`) +
@@ -612,12 +626,17 @@
     'ציירו משולש שכל הצלעות שלו נעולות. למה הוא לא מתעקם כשגוררים?',
   ];
   let ideaAt = 0;
-  /** a tap on חוגי: a hint for the challenge, a tip about the machine, or something to look for in the free drawing */
+  /** a tap on חוגי: a hint for the challenge or the question, a tip about the machine, or something to look for in the free drawing */
   function ask() {
     const A = App(), ch = A.challenge, m = A.machine;
     if (face) face.hop();
     sound('hop');
     if (ch) { UI.toast('רמז: ' + ch.def.hint, 'idea'); return; }
+    if (A.lesson) {
+      if (A.lesson.done) UI.toast('את השאלה הזאת כבר פתרתם. אפשר להמשיך לשאלה הבאה', 'info');
+      else { A.lesson.collapsed = false; A.hint(); }
+      return;
+    }
     if (m) { UI.toast(m.def.tip || m.def.more, 'idea'); return; }
     const hidden = MG.Cards.list.filter((c) => c.find && !A.album[c.id]);
     const i = ideaAt++, idea = IDEAS[(i >> 1) % IDEAS.length];
@@ -686,11 +705,14 @@
     return `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="${n === 2 ? 'M12 3v18' : d}"/></svg>`;
   }
 
+  const mapName = () => (App().lesson ? 'כל הנושאים' : 'מסע האתגרים');
   function renderHeader() {
     const A = App(), on = !!A.motion, snd = A.prefs.sound;
     $('bUndo').disabled = !A.canUndo();
     $('bRedo').disabled = !A.canRedo();
     const p = $('bPlay'), m = $('bMirror'), s = $('bSound');
+    setHTML($('bChal'), `${I.svg(A.lesson ? 'board' : 'map')}<span class="lbl">${mapName()}</span>`);
+    $('bChal').setAttribute('aria-label', mapName());
     setHTML(p, `${I.svg(on ? 'pause' : 'play')}<span>${on ? 'עצירה' : 'תנועה'}</span>`);
     p.setAttribute('aria-pressed', String(on));
     p.title = on ? 'עצירה (M)' : 'הציור זז לבד, והחוקים נשמרים (M)';
@@ -712,7 +734,7 @@
     renderHeader();
   }
 
-  /* ---------- the card of a challenge or a machine ---------- */
+  /* ---------- the card of a challenge, a machine or a question ---------- */
 
   const docked = () => document.body.classList.contains('insp-open') && wide();
   UI.docked = docked;
@@ -752,8 +774,79 @@
       </div></div>`;
   }
 
+  const SAID = { ok: 'נכון!', no: 'עוד לא. מה לבדוק:', hint: 'רמז:', note: '' };
+
+  /** what the button for a hint says, or '' when all of the explanation is there */
+  function hintLeft(on) {
+    const all = on.def.checks.length;
+    return on.stage >= all && on.said && on.said.type === 'hint' ? '' : all === 1 ? 'הסבר' : on.stage >= all - 1 ? 'הסבר מלא' : on.stage ? 'עוד רמז' : 'רמז';
+  }
+
+  /** where the answer goes: a field, options, or what has to be in the drawing. A line is chosen in the drawing itself */
+  function answerHTML(on) {
+    const q = on.def;
+    if (q.kind === 'num') {
+      return `<div class="q-num${on.done ? ' ok' : ''}"><input id="qIn" class="q-in" inputmode="decimal" enterkeyhint="done" autocomplete="off" spellcheck="false" aria-label="התשובה" placeholder="?" value="${esc(on.typed)}" ${on.done ? 'readonly' : ''}><span class="unit">${q.unit === '°' ? 'מעלות' : esc(q.unit)}</span>
+        ${on.done ? I.svg('check', 'q-tick') : `<button class="btn sm primary" data-q-check>בדיקה</button>${hintLeft(on) ? `<button class="btn sm q-bulb" data-q-hint title="${hintLeft(on)}" aria-label="${hintLeft(on)}">${I.svg('bulb')}</button>` : ''}`}</div>`;
+    }
+    if (q.kind === 'choice') return `<div class="guess${q.options.every((o) => o[0].length < 16) ? ' short' : ''}">${q.options.map((o, i) => `<button data-opt="${i}" class="${on.done && o.length === 1 ? 'ok' : on.out.includes(i) ? 'no' : ''}" ${on.done ? 'disabled' : ''}>${esc(o[0])}</button>`).join('')}</div>`;
+    if (q.kind === 'build') return `<ul class="goals">${on.goals.map((g, i) => `<li class="${on.results && on.results[i] ? 'ok' : ''}">${I.svg('star', 'gi')}<span>${esc(g)}</span></li>`).join('')}</ul>`;
+    return '';
+  }
+
+  /** the end of a topic */
+  function topicEnd(on) {
+    const n = on.topic.items.length, k = Object.values(App().answered(on.id)).filter((v) => v === 2).length;
+    return `<p class="q-end">סיימתם את כל ${n} השאלות בנושא${!k ? '' : k === n ? ', וכולן נפתרו בניסיון הראשון' : k === 1 ? ', אחת מהן בניסיון הראשון' : `, ${k} מהן בניסיון הראשון`}.</p>`;
+  }
+
+  function lessonHTML(on) {
+    const A = App(), q = on.def, t = on.topic, done = A.answered(on.id), hint = hintLeft(on), next = on.done && on.end ? A.nextTopic() : null;
+    let h = cardTop(`<span class="ch-grade">${gradeOf(t).name}</span>`, t.title, on.collapsed, `<span class="ch-count">${on.i + 1}/${t.items.length}</span>`);
+    if (on.collapsed) return h;
+    h += `<div class="ch-body"><nav class="q-nav" aria-label="השאלות בנושא">${t.items.map((x, i) => `<button data-q="${i}" class="${done[i] ? 'ok' : ''}" aria-label="שאלה ${i + 1}${done[i] ? ', נפתרה' : ''}" title="${esc(x.name)}" ${i === on.i ? 'aria-current="step"' : ''}>${i + 1}</button>`).join('')}</nav>
+      <h3 class="q-name">${esc(q.name)}</h3><p class="ch-brief">${esc(q.ask)}</p>${answerHTML(on)}
+      <div class="q-say ${on.said ? on.said.type : ''}" role="status">${on.said ? `${SAID[on.said.type] ? `<b>${SAID[on.said.type]}</b> ` : ''}${esc(on.said.say)}` : ''}</div>`;
+    if (!on.done) {
+      h += `<div class="ch-foot${q.kind === 'num' ? ' q-far' : ''}">${q.kind === 'build' ? '<button class="btn sm primary" data-q-check>בדיקה</button>' : ''}
+        ${hint ? `<button class="btn sm" data-q-hint>${I.svg('bulb')}<span>${hint}</span></button>` : ''}
+        ${q.kind === 'build' ? `<button class="btn sm plain" data-ch-again>${I.svg('restart')}<span>מהתחלה</span></button>` : ''}</div></div>`;
+      return h;
+    }
+    const more = MG.Lessons.varies(q) ? `<button class="btn sm" data-q-more>${I.svg('dice')}<span>עוד אחת כזאת</span></button>` : '';
+    return h + (!on.end ? `<div class="ch-foot"><button class="btn sm primary" data-q-next><span>השאלה הבאה</span>${I.svg('next')}</button>${more}</div></div>`
+      : `${topicEnd(on)}<div class="ch-foot">${next ? `<button class="btn sm primary" data-topic="${next.id}"><span>לנושא הבא: ${esc(next.title)}</span>${I.svg('next')}</button>` : ''}<button class="btn sm" data-page="learn">${I.svg('board')}<span>לכל הנושאים</span></button>${more}</div></div>`);
+  }
+  const gradeOf = (t) => MG.Lessons.GRADES.find((g) => g.id === t.grade);
+
+  /** the caret waits in the answer field, and after the answer on the way to the next question; on a touch screen that would only open the keyboard */
+  UI.askNumber = function () {
+    const on = App().lesson;
+    if (!on || on.collapsed || touchFirst() || MG.Pages.isOpen() || UI.modalOpen()) return;
+    const el = on.done ? (docked() ? $('insp-chal') : $('chal')).querySelector('.ch-foot .primary') : $('qIn');
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    if (el.select) el.select();
+  };
+  /** open the card, and go to the answer field */
+  function toAnswer() {
+    const on = App().lesson, inp = () => $('qIn');
+    if (!on || on.done || on.def.kind !== 'num') return false;
+    if (on.collapsed) { on.collapsed = false; renderCard(); App().reframe(); }
+    if (inp()) { inp().focus({ preventScroll: true }); inp().select(); }
+    return true;
+  }
+  UI.toAnswer = toAnswer;
+  function answer() {
+    const A = App(), inp = $('qIn');
+    if (touchFirst()) inp.blur(); // the keyboard makes room for the explanation
+    A.answerNumber(inp.value);
+    UI.askNumber();
+  }
+
+  /** icon: the name of one, or HTML of its own */
   function cardTop(icon, title, folded, extra) {
-    return `<div class="ch-top"><button class="ch-toggle" data-ch-toggle aria-expanded="${!folded}">${I.svg(icon, 'ch-ic')}<span class="ch-name">${esc(title)}</span>${extra}${I.svg('chevDown', 'chev')}</button>
+    return `<div class="ch-top"><button class="ch-toggle" data-ch-toggle aria-expanded="${!folded}">${icon[0] === '<' ? icon : I.svg(icon, 'ch-ic')}<span class="ch-name">${esc(title)}</span>${extra}${I.svg('chevDown', 'chev')}</button>
       <button class="ch-x" data-ch-exit aria-label="לציור החופשי שלי" title="לציור החופשי שלי">${I.svg('close')}</button></div>`;
   }
 
@@ -762,19 +855,26 @@
 
   /** docked in the details panel when it is open beside the canvas, floating otherwise */
   function renderCard() {
-    const A = App(), on = A.challenge || A.machine, dock = docked();
+    const A = App(), on = A.challenge || A.machine || A.lesson, dock = docked();
     const el = dock ? $('insp-chal') : $('chal'), other = dock ? $('chal') : $('insp-chal');
     other.hidden = true;
     setHTML(other, '');
     document.body.classList.toggle('chal-float', !!on && !dock);
     document.body.classList.toggle('chal-open', !!on && !dock && !on.collapsed);
+    document.body.classList.toggle('quiz', !!A.lesson);
+    document.body.classList.toggle('asking', !!A.lesson && A.toolId === 'select');
+    el.classList.toggle('fig', !!A.lesson && !!A.lesson.def.fig);
     el.hidden = !on;
-    el.dataset.world = A.challenge ? A.challenge.def.world : 'machines';
-    setHTML(el, !on ? '' : A.challenge ? challengeHTML(on) : machineHTML(on));
+    el.dataset.world = A.challenge ? A.challenge.def.world : A.lesson ? 'g' + A.lesson.topic.grade : 'machines';
+    setHTML(el, !on ? '' : A.challenge ? challengeHTML(on) : A.machine ? machineHTML(on) : lessonHTML(on));
+    const said = A.lesson ? A.lesson.said : null, box = said && el.querySelector('.ch-body');
+    if (box && said !== shown) box.scrollTop = box.scrollHeight; // what was just said is in sight, also in a card that scrolls
+    shown = said;
   }
+  let shown = null;
 
   function onCard(e) {
-    const A = App(), on = A.challenge || A.machine, b = e.target.closest('button');
+    const A = App(), on = A.challenge || A.machine || A.lesson, b = e.target.closest('button');
     if (!b || !on) return;
     const d = b.dataset;
     if ('chToggle' in d) on.collapsed = !on.collapsed;
@@ -784,6 +884,13 @@
     else if ('chNext' in d) { A.startChallenge(A.nextChallenge()); return; }
     else if ('chAgain' in d) { A.restart(); return; }
     else if ('shuffle' in d) { A.shuffle(); return; }
+    else if (d.q) { if (+d.q !== on.i || on.done) A.startQuestion(on.id, +d.q); return; }
+    else if (d.opt) { A.choose(+d.opt); UI.askNumber(); return; }
+    else if ('qCheck' in d) { if (on.def.kind === 'num') answer(); else { A.checkTask(true); UI.askNumber(); } return; }
+    else if ('qHint' in d) { A.hint(); return; }
+    else if ('qNext' in d) { A.startQuestion(on.id, A.nextQuestion()); return; }
+    else if ('qMore' in d) { A.another(); return; }
+    else if (d.topic) { A.startQuestion(d.topic); return; }
     else if (d.page) { MG.Pages.open(d.page); return; }
     A.save();
     renderCard();
@@ -998,20 +1105,24 @@
   function teachersHTML() {
     const W = MG.Challenges.WORLDS, list = MG.Challenges.list;
     const worlds = W.map((w) => `<li data-world="${w.id}"><b>${esc(w.name)}</b><span>${list.filter((c) => c.world === w.id).map((c) => esc(c.concept)).join('\u00a0· ')}</span></li>`).join('');
-    const link = !ownPage() ? '' : `<h2>קישור ישר לאתגר</h2>
-      <p>בוחרים אתגר ושולחים לכיתה קישור שפותח אותו מיד.</p>
-      <div class="linkrow"><select id="tLink" aria-label="אתגר">${W.map((w) => `<optgroup label="${esc(w.name)}">${list.filter((c) => c.world === w.id).map((c) => `<option value="${c.id}">${esc(c.title)}</option>`).join('')}</optgroup>`).join('')}</select>
+    const L = MG.Lessons, grades = L.GRADES.map((g) => `<li data-world="g${g.id}"><b>כיתה ${g.name}</b><span>${L.of(g.id).map((t) => esc(t.title)).join('\u00a0· ')}</span></li>`).join('');
+    const link = !ownPage() ? '' : `<h2>קישור ישר לנושא או לאתגר</h2>
+      <p>בוחרים נושא או אתגר, ושולחים לכיתה קישור שפותח אותו מיד.</p>
+      <div class="linkrow"><select id="tLink" aria-label="נושא או אתגר">${L.GRADES.map((g) => `<optgroup label="כיתה ${g.name}"><option value="learn/${g.id}">כל הנושאים של כיתה ${g.name}</option>${L.of(g.id).map((t) => `<option value="learn/${g.id}/${t.id}">${esc(t.title)}</option>`).join('')}</optgroup>`).join('')}${W.map((w) => `<optgroup label="${esc(w.name)}">${list.filter((c) => c.world === w.id).map((c) => `<option value="${c.id}">${esc(c.title)}</option>`).join('')}</optgroup>`).join('')}</select>
       <button class="btn" data-copy>${I.svg('coincident')}<span>העתקת הקישור</span></button></div>`;
     return `<h1 id="dlgT">למורים</h1>
       <p class="lead">במחוגה התלמידים מציירים צורה, נותנים לה חוקים כמו "מקבילים" או "שווים", וגוררים. מה שנשאר קבוע גם כשהכול זז הוא המשפט שרצינו ללמד.</p>
-      <h2>מה לומדים בכל עולם</h2><ul class="tworlds">${worlds}</ul>
+      <h2>שאלות ומשימות לפי כיתה</h2>
+      <p>בכל נושא יש שאלות ומשימת ציור. אחרי תשובה שגויה מופיע הסבר מה לבדוק, צעד אחרי צעד עד החישוב המלא. המספרים מתחלפים מתלמיד לתלמיד.</p>
+      <ul class="tworlds">${grades}</ul>
+      <h2>מה לומדים בכל עולם של האתגרים</h2><ul class="tworlds">${worlds}</ul>
       <h2>איך אפשר לפתוח שיעור</h2>
       <ol class="tsteps"><li>מקרינים אתגר ניחוש, למשל "שלוש זוויות נפגשות", ומצביעים בכיתה לפני שגוררים.</li>
       <li>פותרים ביחד אתגר אחד, ואז כל זוג ממשיך במסע בקצב שלו. כל האתגרים פתוחים מההתחלה.</li>
       <li>בסוף חוזרים לציור החופשי ומחפשים את המשפט באלבום הגילויים.</li></ol>
       ${link}
       <h2>פרטיות</h2><p>בלי הרשמה ובלי פרסומות. הציורים וההתקדמות נשמרים רק בדפדפן שבו משחקים.</p>
-      <div class="dlg-acts"><button class="btn primary" data-page="map">${I.svg('map')}<span>למפת האתגרים</span></button><button class="btn" data-close>סגירה</button></div>`;
+      <div class="dlg-acts"><button class="btn primary" data-page="learn">${I.svg('board')}<span>לשאלות ולמשימות</span></button><button class="btn" data-page="map">${I.svg('map')}<span>למפת האתגרים</span></button><button class="btn plain" data-close>סגירה</button></div>`;
   }
 
   function cardHTML(id) {
@@ -1050,7 +1161,7 @@
 
   async function copyLink(btn) {
     const url = location.origin + location.pathname + '#' + $('tLink').value;
-    try { await navigator.clipboard.writeText(url); btn.querySelector('span').textContent = 'הועתק!'; } catch (e) { window.prompt('הקישור לאתגר:', url); return; }
+    try { await navigator.clipboard.writeText(url); btn.querySelector('span').textContent = 'הועתק!'; } catch (e) { window.prompt('הקישור:', url); return; }
     setTimeout(() => { if (btn.isConnected) btn.querySelector('span').textContent = 'העתקת הקישור'; }, 1800);
   }
 
@@ -1169,7 +1280,8 @@
     const t = e.target.closest('button');
     if (!t || t.disabled) return;
     const d = t.dataset;
-    if (d.rel) A.applyRelation(d.rel);
+    if ('answer' in d) toAnswer();
+    else if (d.rel) A.applyRelation(d.rel);
     else if (d.act === 'delete') A.deleteSelection();
     else if (d.act === 'aux') A.toggleAux();
     else if (d.act === 'trace') A.toggleTrace();
@@ -1215,7 +1327,7 @@
     $('bFile').addEventListener('click', (e) => fileMenu(e.currentTarget));
     $('bUndo').addEventListener('click', () => App().undo());
     $('bRedo').addEventListener('click', () => App().redo());
-    $('bChal').addEventListener('click', () => MG.Pages.open('map'));
+    $('bChal').addEventListener('click', () => MG.Pages.open(App().lesson ? 'learn' : 'map'));
     $('bSound').addEventListener('click', toggleSound);
     $('bHelp').addEventListener('click', () => UI.openModal('help'));
     $('bPanel').addEventListener('click', () => togglePanel(!document.body.classList.contains('insp-open')));
@@ -1245,8 +1357,15 @@
     });
     body.addEventListener('mouseleave', () => App().setHover(null));
 
-    $('chal').addEventListener('click', onCard);
-    $('insp-chal').addEventListener('click', onCard);
+    for (const id of ['chal', 'insp-chal']) {
+      const el = $(id);
+      el.addEventListener('click', onCard);
+      el.addEventListener('input', (e) => { if (e.target.id === 'qIn' && App().lesson) App().lesson.typed = e.target.value; });
+      el.addEventListener('keydown', (e) => {
+        if (e.target.id !== 'qIn') return;
+        if (e.key === 'Enter') { e.preventDefault(); answer(); } else if (e.key === 'Escape') e.target.blur();
+      });
+    }
     $('find').addEventListener('click', (e) => {
       const b = e.target.closest('button');
       if (!b) return;

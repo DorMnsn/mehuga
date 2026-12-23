@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>כל השאלות</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Rubik:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="../css/app.css">
+<style>
+html, body { height: auto; overflow: auto; position: static; }
+body { padding: 16px; font: 14px/1.45 Rubik, sans-serif; background: var(--paper, #fff); }
+form { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; }
+h2 { margin: 18px 0 8px; font-size: 20px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; }
+.q { border: 1px solid #ccc; border-radius: 10px; padding: 10px; background: #fff; color: #222; }
+.q canvas { width: 100%; height: 320px; display: block; }
+.q b { display: block; } .q .a { color: #0a7a3d; } .q .no { color: #a33; } .q small { display: block; }
+</style>
+</head>
+<body>
+<!-- Every question and task on one page, to look at the drawings and read the texts: tests/sheet.html?topic=angles&seed=3&texts=1 -->
+<div id="all"></div>
+<script src="../js/geom.js"></script>
+<script src="../js/solver.js"></script>
+<script src="../js/model.js"></script>
+<script src="../js/kit.js"></script>
+<script src="../js/icons.js"></script>
+<script src="../js/props.js"></script>
+<script src="../js/render.js"></script>
+<script src="../js/tools.js"></script>
+<script src="../js/challenges.js"></script>
+<script src="../js/lessons.js"></script>
+<script src="../js/grade7.js"></script>
+<script src="../js/grade8.js"></script>
+<script src="../js/grade9.js"></script>
+<script src="../js/grade10.js"></script>
+<script>
+(function () {
+  const MG = globalThis.MG, L = MG.Lessons, R = MG.Render, S = MG.Solver, P = new URLSearchParams(location.search);
+  MG.App = { clampZoom: (s) => s, view: {}, sel: new Set() };
+  R.readColors();
+  const seed = +(P.get('seed') || 1), texts = P.get('texts') === '1', all = document.getElementById('all');
+  const say = (x) => (typeof x === 'function' ? x() : x);
+  const add = (el, tag, text, cls) => { const x = document.createElement(tag); if (text) x.textContent = text; if (cls) x.className = cls; el.append(x); return x; };
+  const draw = [];
+  for (const t of L.topics) {
+    if (P.get('topic') ? t.id !== P.get('topic') : P.get('grade') && t.grade !== P.get('grade')) continue;
+    add(all, 'h2', `${t.grade} · ${t.title} · ${t.when || ''} (${t.id})`);
+    const grid = add(all, 'div', '', 'grid');
+    t.items.forEach((item, i) => {
+      const q = L.make(t, i, seed), M = new MG.Sketch(), ids = q.draw(M), box = add(grid, 'div', '', 'q');
+      add(box, 'b', `${i + 1}. ${item.name}`);
+      add(box, 'span', q.ask);
+      const cv = add(box, 'canvas');
+      if (q.kind === 'build' && P.get('solve') === '1') q.solve(M, ids);
+      M.colorNew(R.ORDER);
+      const sc = R.scene(M, q.view, { A: S.analyze(M), lesson: { ids, done: P.get('done') === '1' }, props: q.props ? q.props(ids) : null });
+      R.measure(cv, sc);
+      q.place(M, ids, sc.view.s);
+      draw.push(() => R.paint(cv, sc));
+      if (q.kind === 'num') add(box, 'span', `= ${MG.G.fmt(q.answer, 2)} ${q.unit}`, 'a');
+      if (q.kind === 'choice') for (const o of q.options) { add(box, 'span', '○ ' + o[0] + '  ', o[1] ? '' : 'a'); if (texts && o[1]) add(box, 'small', o[1], 'no'); }
+      if (q.kind === 'pick') add(box, 'span', q.want, 'a');
+      if (q.kind === 'build') for (const g of q.test(M, ids)) { add(box, 'small', '☆ ' + g[0]); if (texts) add(box, 'small', say(g[2]), 'no'); }
+      if (!texts) return;
+      for (const [w, s] of q.slips || []) add(box, 'small', (typeof w === 'number' ? MG.G.fmt(w, 2) : 'כלל') + ': ' + s, 'no');
+      for (const n in q.wrong || {}) add(box, 'small', n + ': ' + q.wrong[n], 'no');
+      for (const c of q.checks) add(box, 'small', '• ' + L.tell(c).say);
+      add(box, 'small', '✓ ' + q.why, 'a');
+    });
+  }
+  /** ?check=40 (&done=1: with the answer, &fit=1: as large as it can be, like in the app on a phone): numbers and letters that cover each other on a phone (or on a page of the size w × h), in so many versions of every question */
+  if (P.get('check')) {
+    const cv = document.createElement('canvas'), found = new Map();
+    cv.style.cssText = `position:fixed;top:0;left:0;width:${+P.get('w') || 375}px;height:${+P.get('h') || 330}px;visibility:hidden`;
+    document.body.append(cv);
+    const hit = (a, b, m) => a.x < b.x + b.w - m && b.x < a.x + a.w - m && a.y < b.y + b.h - m && b.y < a.y + a.h - m;
+    for (const t of L.topics) t.items.forEach((item, i) => {
+      if (P.get('topic') ? t.id !== P.get('topic') : P.get('grade') && t.grade !== P.get('grade')) return;
+      for (let n = 1; n <= +P.get('check'); n++) {
+        const q = L.make(t, i, n), M = new MG.Sketch(), ids = q.draw(M);
+        const sc = R.scene(M, q.view, { A: S.analyze(M), lesson: { ids, done: P.has('done') } });
+        R.measure(cv, sc);
+        if (P.has('fit') && q.kind !== 'build') { // as on a phone
+          const W = sc.view.W, H = sc.view.H, [cx, cy, z] = q.fit(M, ids, W - 24, H - 16);
+          sc.view = { cx, cy, s: z, W, H };
+          sc.size = 0;
+        } else q.place(M, ids, sc.view.s);
+        R.paint(cv, sc);
+        const V = sc.view, all = sc.labels, at = (p) => ({ x: V.W / 2 + (p.x - V.cx) * V.s, y: V.H / 2 - (p.y - V.cy) * V.s });
+        const no = (what) => { const k = t.id + ' ' + (i + 1); (found.get(k) || found.set(k, []).get(k)).push(n + ' ' + what); };
+        all.forEach((a, j) => {
+          if (a.x < 0 || a.y < 0 || a.x + a.w > V.W || a.y + a.h > V.H) no('outside ' + (a.letter || ''));
+          for (const b of all.slice(j + 1)) if (hit(a, b, a.letter && b.letter ? -3 : 1)) no('covers ' + (a.letter || '#') + (b.letter || '#'));
+          if (!a.letter) for (const l of Object.keys(ids)) if (/^[A-Z]$/.test(l)) { const p = at(M.pt(ids[l])); if (hit(a, { x: p.x - 5, y: p.y - 5, w: 10, h: 10 }, 2)) no('on the point ' + l); }
+        });
+      }
+    });
+    window.found = [...found].map(([k, v]) => k + ': ' + v.length + ' · ' + v.slice(0, 5).join(', '));
+    all.textContent = window.found.join('\n') || 'הכול פנוי';
+    all.style.whiteSpace = 'pre';
+    return;
+  }
+  const paint = () => draw.forEach((f) => f());
+  paint();
+  if (document.fonts) document.fonts.ready.then(paint);
+})();
+</script>
+</body>
+</html>

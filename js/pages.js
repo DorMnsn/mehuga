@@ -1,4 +1,4 @@
-/* מחוגה — the pages around the drawing: home, the map of challenges, the box of wonders and the album */
+/* מחוגה — the pages around the drawing: home, questions by grade, the map of challenges, the box of wonders and the album */
 (function () {
   'use strict';
   const MG = (globalThis.MG = globalThis.MG || {});
@@ -21,6 +21,24 @@
     M.colorNew(R.ORDER);
     cv._draw = () => R.paint(cv, sc);
     const sc = R.scene(M, def.view, { k: k || 0.8, A: S.analyze(M) });
+    cv._draw();
+  }
+
+  /** the figure of a question of this topic, as large as it can be */
+  function figure(cv, topic) {
+    const M = new MG.Sketch(), q = MG.Lessons.make(topic, topic.pic || 0, 3), ids = q.draw(M);
+    M.colorNew(R.ORDER);
+    const sc = R.scene(M, [0, 0, 0], { A: S.analyze(M), lesson: { ids, done: false }, props: q.props ? q.props(ids) : null }), V = sc.view;
+    let size = '';
+    cv._draw = () => {
+      R.measure(cv, sc);
+      if (V.W && size !== V.W + '/' + V.H) {
+        size = V.W + '/' + V.H;
+        const k = (sc.k = Math.max(0.52, Math.min(0.72, V.W / 330))), [cx, cy, s] = q.fit(M, ids, V.W / k - 34, V.H / k - 26);
+        Object.assign(V, { cx, cy, s: s * k });
+      }
+      R.paint(cv, sc);
+    };
     cv._draw();
   }
 
@@ -186,6 +204,7 @@
           <button class="btn big" data-ch="${next.id}">${I.svg('play')}<span><b>${main}</b><small>${esc(next.title)}</small></span></button>
         </section>
         <div class="paper"><canvas id="homeCv" role="img" aria-label="חוגי, מחוגה אדומה עם פנים, מצייר פרח. לחיצה על הדף מציירת עוד עיגול"></canvas></div>
+        <nav class="classes" aria-label="שאלות ומשימות לפי כיתה"><b>שאלות ומשימות לפי כיתה</b>${MG.Lessons.GRADES.map((g) => `<button data-grade="${g.id}">כיתה ${g.name}</button>`).join('')}</nav>
         <nav class="doors" aria-label="לאן הולכים">
           <button class="door d-map" data-page="map"><span class="d-pic">${road()}</span><span class="d-txt"><b>מסע האתגרים</b><small>${n} מתוך ${all} כוכבים</small></span></button>
           <button class="door d-free" data-free><span class="d-pic"><canvas id="freeCv"></canvas></span><span class="d-txt"><b>ציור חופשי</b><small>דף, צבעים ורעיונות</small></span></button>
@@ -270,6 +289,24 @@
     },
   };
 
+  /* ---------- questions and tasks by grade ---------- */
+
+  const learn = {
+    title: 'שאלות ומשימות',
+    html(id) {
+      const A = App(), L = MG.Lessons, g = [id, A.learn.grade].map((x) => L.GRADES.find((y) => y.id === x)).find(Boolean) || L.GRADES[0], list = L.of(g.id);
+      A.learn.grade = g.id;
+      A.saveLearn();
+      const n = (t) => Object.keys(A.answered(t.id)).length, sum = (f) => list.reduce((k, t) => k + f(t), 0);
+      return head(this.title, `${I.svg('star')}<b>${sum(n)}</b> מתוך ${sum((t) => t.items.length)}`) + `
+        <div class="grades" role="group" aria-label="כיתה">${L.GRADES.map((x) => `<button data-grade="${x.id}" data-world="g${x.id}" aria-pressed="${x === g}">כיתה ${x.name}</button>`).join('')}</div>
+        <p class="lead">${esc(g.about)}. ${g.id === '10' ? 'לפי תוכנית הלימודים ל־4 ול־5 יחידות.' : 'סדר הנושאים והחודשים הם לפי פריסת ההוראה של משרד החינוך לשנת תשפ״ז.'}</p>
+        <div class="tiles topics" data-world="g${g.id}">${list.map((t) => `<button class="tile" data-topic="${t.id}"><span class="pic"><canvas></canvas></span><b>${esc(t.title)}</b><span>${esc(t.about)}</span>
+          <span class="t-foot"><i>${esc(t.when)}</i><span class="${n(t) === t.items.length ? 'ok' : ''}">${I.svg('star')}${n(t)}/${t.items.length}</span></span></button>`).join('')}</div>`;
+    },
+    ready(el) { for (const b of el.querySelectorAll('.tile')) figure(b.querySelector('canvas'), MG.Lessons.topic(b.dataset.topic)); },
+  };
+
   /* ---------- the box of wonders ---------- */
 
   const wonders = {
@@ -297,14 +334,15 @@
 
   function head(title, right) {
     return `<header class="pg-top"><button class="btn sm" data-page="home">${I.svg('home')}<span>הביתה</span></button><h1>${title}</h1>${right ? `<p class="tally">${right}</p>` : ''}
-      <button class="btn sm primary" data-close>${I.svg('pencil')}<span>${App().isFree() ? 'לציור' : App().challenge ? 'לאתגר' : 'למכונה'}</span></button></header>`;
+      <button class="btn sm primary" data-close>${I.svg('pencil')}<span>${App().isFree() ? 'לציור' : App().challenge ? 'לאתגר' : App().lesson ? 'לשאלה' : 'למכונה'}</span></button></header>`;
   }
 
   /* ---------- open and close ---------- */
 
-  const PAGES = { home, map, wonders, album };
+  const PAGES = { home, learn, map, wonders, album };
 
-  function open(name) {
+  /** arg: what the page opens with, such as a grade */
+  function open(name, arg) {
     const page = PAGES[name], el = box();
     if (!page) return;
     MG.UI.closeMenu();
@@ -313,7 +351,7 @@
     stop();
     now = { name, page };
     el.className = 'pages p-' + name;
-    el.innerHTML = page.html();
+    el.innerHTML = page.html(arg);
     el.hidden = false;
     el.scrollTop = 0;
     $('app').inert = true;
@@ -369,6 +407,8 @@
       if (!b) return;
       const d = b.dataset, A = App();
       if (d.page) open(d.page);
+      else if (d.grade) open('learn', d.grade);
+      else if (d.topic) { close(); if (!A.lesson || A.lesson.id !== d.topic || A.lesson.done) A.startQuestion(d.topic); }
       else if (d.ch) { close(); if (!A.challenge || A.challenge.id !== d.ch || A.challenge.celebrated) A.startChallenge(d.ch); }
       else if ('free' in d) { close(); A.openFree(); }
       else if (d.wonder) { close(); A.openMachine('wonder', d.wonder); }

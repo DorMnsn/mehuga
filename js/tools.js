@@ -14,9 +14,9 @@
   const dragStart = () => (isTouch() ? 10 : DRAG_START);
   const tapMax = () => (isTouch() ? 14 : TAP);
 
-  /** points that are drawn: endpoints, centres, free points and the origin */
+  /** points that are drawn: endpoints, centres, free points, and the origin where there are axes */
   T.visiblePointIds = function (M) {
-    const s = new Set(['O']);
+    const s = new Set(M.isPlain ? [] : ['O']);
     for (const e of M.entities.values()) if (!e.axis) for (const p of M.entityPoints(e)) s.add(p);
     for (const p of M.points.values()) if (p.standalone) s.add(p.id);
     return s;
@@ -291,8 +291,14 @@
       const A = App(), n = A.sel.size, s = A.selParts(), ch = A.challenge;
       if (A.motion) return 'הכול זז, והחוקים נשמרים · אפשר לגרור תוך כדי תנועה';
       if (!n && ch && ch.def.guess && ch.st.guess == null) return 'קודם מנחשים! מה נראה לכם?';
+      if (!n && A.lesson) {
+        const q = A.lesson;
+        if (q.done) return 'אפשר לגרור את הציור, או להמשיך לשאלה הבאה';
+        return { pick: 'לחצו בציור על הקו שהוא התשובה', build: 'ציירו לפי המשימה, ואז לחצו «בדיקה»' }[q.def.kind] || 'לחצו עליי כדי לקבל רמז · אפשר גם לגרור את הציור';
+      }
       if (!n && A.M.isEmpty()) return 'דף חלק! בחרו כלי וציירו משהו';
       if (!n) return A.A && A.A.dof ? 'גררו נקודה כחולה וגלו מה קורה · לחצו על קו כדי לקבוע אורך' : 'הכול נעוץ במקום · לחצו על צורה כדי לשנות אותה';
+      if (s.K.length && MG.Render.asked(s.K[0])) return 'את המספר הזה צריך למצוא · את התשובה כותבים בכרטיס של השאלה';
       if (s.K.length) return { dim: 'הקלידו מספר, והציור ישתנה בהתאם', coincident: 'מחיקת ההתלכדות מפרידה בין הנקודות' }[s.K[0].type] || 'זה חוק של הציור · אפשר למחוק אותו כאן לידו';
       if (n > 1) return `בחרתם ${n} צורות · אפשר להוסיף עוד, או לבחור להן חוק`;
       const e = s.C[0] || s.L.find((l) => !l.axis);
@@ -408,6 +414,7 @@
         case 'label': {
           const an = M.dimAnchor(st.c);
           st.c.off = { x: w.x - an.x, y: w.y - an.y };
+          st.c.own = true; // it was put there by hand
           A.render();
           break;
         }
